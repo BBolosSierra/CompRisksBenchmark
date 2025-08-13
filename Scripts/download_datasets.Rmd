@@ -1,0 +1,178 @@
+---
+title: "Test_Datasets"
+output: html_document
+date: "2025-05-18"
+---
+
+```{r}
+mb <- read.csv("./Datasets/brca_metabric_clinical_data.tsv", sep = "\t")
+```
+
+```{r}
+#sum(complete.cases(mb))
+unique(mb$Patient.s.Vital.Status)
+```
+```{r}
+# Calculate percentage
+status_pct <- as.data.frame(table(mb$Patient.s.Vital.Status))
+colnames(status_pct) <- c("status", "count")
+status_pct$percent <- status_pct$count * 100 / nrow(mb)
+
+# Define custom colors
+custom_colors <- c("Living" = "green", "Died of Disease" = "red", "Died of Other Causes" = "orange")
+
+# Create the pie chart
+ggplot(status_pct, aes(x = "", y = percent, fill = status)) +
+  geom_bar(stat = "identity", width = 1) +
+  coord_polar("y") +
+  labs(title = "Status Distribution in MB", y = "", x = "") +
+  geom_text(aes(label = paste0(round(percent, 1), "%")), 
+            position = position_stack(vjust = 0.5), color = "black") +
+  scale_fill_manual(values = custom_colors) +
+  theme_void() +
+  theme(legend.title = element_blank())
+```
+
+
+```{r}
+library(readr)
+hd <- read_csv("~/WORK/CompRisksVignettes/hd.csv")
+
+
+table(hd$status) * 100 / nrow(hd)
+
+
+```
+
+```{r}
+library(ggplot2)
+
+# Calculate percentage
+status_pct <- as.data.frame(table(hd$status))
+colnames(status_pct) <- c("status", "count")
+status_pct$percent <- status_pct$count * 100 / nrow(hd)
+
+# Map numeric codes to descriptive labels
+status_pct$status <- factor(status_pct$status, 
+                            levels = c(0, 1, 2),
+                            labels = c("Alive", "Dead", "Dead (Other Causes)"))
+
+# Define custom colors
+custom_colors <- c("Alive" = "green", "Dead" = "red", "Dead (Other Causes)" = "orange")
+
+# Create the pie chart
+ggplot(status_pct, aes(x = "", y = percent, fill = status)) +
+  geom_bar(stat = "identity", width = 1) +
+  coord_polar("y") +
+  labs(title = "Status Distribution in hd", y = "", x = "") +
+  geom_text(aes(label = paste0(round(percent, 1), "%")), 
+            position = position_stack(vjust = 0.5), color = "black") +
+  scale_fill_manual(values = custom_colors) +
+  theme_void() +
+  theme(legend.title = element_blank())
+```
+
+
+#### look at overall bioportal
+
+```{r}
+# Load bioportal object 
+cbio <- cBioPortal()
+# Get the right study
+studies <- getStudies(cbio)
+study <- studies[grep("METABRIC", studies$name),]
+print(study)$name
+
+print(study$studyId)
+# Get Clinical Data
+clinical_data <- clinicalData(api = cbio, studyId = study$studyId)
+
+study_id = study$studyId
+
+# Check for relevant columns
+colnames_lower <- tolower(colnames(clinical_data))
+
+keywords <- c("vital", "cause", "progression")
+
+#Loop through all column names
+for (colname in colnames(clinical_data)) {
+  if (any(grepl(paste(keywords, collapse = "|"), tolower(colname)))) {
+    cat("Column:", colname, "\n")
+    print(table(clinical_data[[colname]], useNA="ifany"))
+    cat("\n")
+  }
+}
+
+```
+
+```{r}
+
+cbio <- cBioPortal()
+studies <- getStudies(cbio)
+
+# Keywords to match columns
+keywords <- c("vital_status", "cause_of_death")
+
+# Empty results list
+results_list <- list()
+
+# Function to extract matching info per study
+process_study <- function(study_id, study_name) {
+  cat("Processing:", study_id, "\n")
+  tryCatch({
+    clinical_data <- clinicalData(api = cbio, studyId = study_id)
+    
+    for (colname in colnames(clinical_data)) {
+      if (any(grepl(paste(keywords, collapse = "|"), tolower(colname)))) {
+        tab <- table(clinical_data[[colname]], useNA = "ifany")
+        df <- as.data.frame(tab)
+        colnames(df) <- c("value", "count")
+        df$columnName <- colname
+        df$studyId <- study_id
+        df$studyName <- study_name
+        results_list[[length(results_list) + 1]] <<- df
+      }
+    }
+  }, error = function(e) {
+    message("Failed:", study_id)
+  })
+}
+
+# Loop over studies
+for (i in 1:nrow(studies)) {
+  process_study(studies$studyId[i], studies$name[i])
+}
+
+# Combine results
+results_df <- bind_rows(results_list)
+
+# Reorder columns
+results_df <- results_df %>%
+  select(studyId, studyName, columnName, value, count)
+
+# Save to CSV
+#write.csv(results_df, "competing_risks_column_summary.csv", row.names = FALSE)
+
+# Preview
+head(results_df)
+
+```
+```{r}
+coad_silu_2022
+METABRIC
+ampca_bcm_2016
+acyc_mskcc_2013
+aml_ohsu_2018
+gbm_cptac_2021
+paad_qcmg_uq_2016
+```
+
+```{r}
+cbio_df <- read.csv("competing_risks_column_summary.csv")
+
+unique(cbio_df$studyId)
+
+for (study_id in unique(cbio_df$studyId)) {
+  
+}
+```
