@@ -12,6 +12,8 @@ library(cBioPortalData)
 library(dplyr)
 library(openxlsx)
 library(ggplot2)
+library(tidyr)
+library(knitr)
 ```
 
 ## Pancancer altas
@@ -47,9 +49,9 @@ PFI.time.2.cr: progression-free interval time in days, whose values are the same
 
 ```{r}
 
-clinical = "./Datasets/clinical_PANCAN_patient_with_followup.tsv"
+clinical = "../Datasets/clinical_PANCAN_patient_with_followup.tsv"
 
-follow_up= "./Datasets/TCGA-CDR-SupplementalTableS1.xlsx"
+follow_up= "../Datasets/TCGA-CDR-SupplementalTableS1.xlsx"
 
 ```
 
@@ -67,6 +69,9 @@ pancat_follow_up <- pancat_follow_up %>%
 
 head(pancat_follow_up)
 ```
+```{r}
+length(unique(pancat_follow_up$type))
+```
 
 Since ~ 10 percent of competing risks starts to be problematic:
 
@@ -78,6 +83,24 @@ types_considered
 pancat_follow_up$PFI.cr <- as.factor(pancat_follow_up$PFI.cr)
 pancat_follow_up <- pancat_follow_up[pancat_follow_up$type %in% types_considered, ]
 
+```
+
+
+```{r}
+pancat_follow_up
+```
+```{r}
+as_latex <- pancat_follow_up %>% 
+  group_by(type) %>% 
+  mutate(TotalN = sum(n)) %>%                # compute total per cancer type
+  ungroup() %>%
+  mutate(n=NULL) %>%
+  pivot_wider(names_from = PFI.cr, values_from = pct, names_prefix="PFI.CR=") 
+
+print(as_latex)
+
+latex <- kable(as_latex, format = "latex", booktabs = TRUE,
+      caption = "Distribution of PFI.cr by cancer type")
 ```
 
 
