@@ -5,6 +5,8 @@ date: "2025-08-07"
 ---
 
 
+
+
 ```{r}
 library(httr)
 library(jsonlite)
@@ -20,19 +22,18 @@ library(knitr)
 
 https://gdc.cancer.gov/about-data/publications/pancanatlas
 
+TCGA provides a comprehensive repository of genomic and clinical data from over 11,000 patients across 33 cancer types. The datasets are multimodal. 
+
 Recommended use of the endpoints:		
 For clinical outcome endpoints, we recommend the use of PFI for progression-free interval, and OS for overall survival. Both endpoints are relatively accurate. Given the relatively short follow-up time, PFI is preferred over OS. Detailed recommendations please refer to Table 3 in the accompanying paper. DFI was derived based on data fields of "treatment_outcome_first_course", "residual_tumor", and "margin_status". The endpoint is relatively accurate. For SKCM, THYM, UVM, DFI is not available. DSS is relatively accurate for CESC, PAAD, and UVM, and is approximated for other tumor types.	
 
 
 Supplemental endpoints		
-PFI.1: progression-free interval event, 1 for patient having new tumor event whether it was a progression of disease, local recurrence, distant metastasis, new primary tumor of the cancer, or died with the cancer without new tumor event, , including cases with a new tumor event whose type is N/A.		
-	0 for censored otherwise. New primary tumor in other organ was censored.	
+PFI.1: progression-free interval event, 1 for patient having new tumor event whether it was a progression of disease, local recurrence, distant metastasis, new primary tumor of the cancer, or died with the cancer without new tumor event, , including cases with a new tumor event whose type is N/A. 0 for censored otherwise. New primary tumor in other organ was censored.	
 PFI.time.1: progression-free interval time in days, for events, either new_tumor_event_dx_days_to or death_days_to,  whichever is applicable; or for censored cases, either last_contact_days_to or death_days_to, whichever is applicable.		
-PFI.2: progression-free interval event, 1 for patient having new tumor event whether it was a progression of disease, local recurrence, distant metastasis, new primary tumor of the cancer, or died with the cancer without new tumor event, excluding cases with a new tumor event whose type is N/A.		
-	0 for censored otherwise. New primary tumor in other organ was censored.	
+PFI.2: progression-free interval event, 1 for patient having new tumor event whether it was a progression of disease, local recurrence, distant metastasis, new primary tumor of the cancer, or died with the cancer without new tumor event, excluding cases with a new tumor event whose type is N/A. 0 for censored otherwise. New primary tumor in other organ was censored.	
 PFI.time.2: progression-free interval time in days, for events, either new_tumor_event_dx_days_to or death_days_to,  whichever is applicable; or for censored cases, either last_contact_days_to or death_days_to, whichever is applicable.		
-PFS: progression-free survival event, 1 for patient having new tumor event whether it was a progression of disease, local recurrence, distant metastasis, new primary tumors all sites , or otherwise, died with any caurses. Cases with a new tumor event whose type is N/A is included.		
-	0 for censored otherwise. 	
+PFS: progression-free survival event, 1 for patient having new tumor event whether it was a progression of disease, local recurrence, distant metastasis, new primary tumors all sites , or otherwise, died with any caurses. Cases with a new tumor event whose type is N/A is included. 0 for censored otherwise. 	
 PFS.time: progression-free survival time in days, for events, either new_tumor_event_dx_days_to or death_days_to,  whichever is applicable; or for censored cases, either last_contact_days_to or death_days_to, whichever is applicable.		
 		
 Endpoints with Competing risk events		
@@ -153,5 +154,42 @@ blca_subset
 ```
 
 We need to take a decision about how to deal with dataset covariates, and preprocessing. 
+
+
+#### Most common datasets out there 
+
+Apart from METABRIC and hd 
+
+Used in Neural Fine-grey paper: 
+
+PBC (Therneau et al., 2000) comprises 25
+covariates in 312 patients over a 10-year randomised control trial to measure the impact of D-penicillamine on Primary Biliary
+Cholangitis (PBC). Death on the waiting list
+is the primary outcome with transplant being a competing risk
+
+```{r}
+pbc <- survival::pbc
+
+pbc
+
+# Calculate percentage
+status_pct <- as.data.frame(table(pbc$status))
+colnames(status_pct) <- c("status", "count")
+status_pct$percent <- status_pct$count * 100 / nrow(pbc)
+
+custom_colors <- c("0" = "green", "1" = "red", "2" = "orange")
+
+# Create plot
+ggplot(status_pct, aes(x = "", y = percent, fill = status)) +
+  geom_bar(stat = "identity", width = 1) +
+  coord_polar("y") +
+  labs(title = paste0("Status Distribution in PBC n=", nrow(pbc)), y = "", x = "") +
+  geom_text(aes(label = paste0(round(percent, 1), "%")), 
+            position = position_stack(vjust = 0.5), color = "black") +
+  scale_fill_manual(values = custom_colors) +
+  theme_void() +
+  theme(legend.title = element_blank())
+```
+
 
 
