@@ -142,3 +142,11 @@ ggplot(status_pct, aes(x = "", y = percent, fill = status)) +
   theme(legend.title = element_blank())
 ```
 
+
+### 4) Synthetic data generation 
+
+
+### 5) Framingham 
+
+
+### 6) SEER
