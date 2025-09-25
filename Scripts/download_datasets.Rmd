@@ -1,79 +1,25 @@
 ---
-title: "Test_Datasets"
+title: "Datasets"
 output: html_document
 date: "2025-05-18"
 ---
 
-```{r}
-mb <- read.csv("../Datasets/brca_metabric_clinical_data.tsv", sep = "\t")
-```
+## Dataset Collection: CBioPortal
 
-```{r}
-#sum(complete.cases(mb))
-unique(mb$Patient.s.Vital.Status)
-```
-```{r}
-# Calculate percentage
-status_pct <- as.data.frame(table(mb$Patient.s.Vital.Status))
-colnames(status_pct) <- c("status", "count")
-status_pct$percent <- status_pct$count * 100 / nrow(mb)
-
-# Define custom colors
-custom_colors <- c("Living" = "green", "Died of Disease" = "red", "Died of Other Causes" = "orange")
-
-# Create the pie chart
-ggplot(status_pct, aes(x = "", y = percent, fill = status)) +
-  geom_bar(stat = "identity", width = 1) +
-  coord_polar("y") +
-  labs(title = "Status Distribution in MB", y = "", x = "") +
-  geom_text(aes(label = paste0(round(percent, 1), "%")), 
-            position = position_stack(vjust = 0.5), color = "black") +
-  scale_fill_manual(values = custom_colors) +
-  theme_void() +
-  theme(legend.title = element_blank())
-```
+Competing risks benchmark project. 
 
 
 ```{r}
-library(readr)
-hd <- read_csv("~/WORK/CompRisksVignettes/hd.csv")
-
-
-table(hd$status) * 100 / nrow(hd)
-
-
-```
-
-```{r}
+library(stringr)
+library(cBioPortalData)
 library(ggplot2)
-
-# Calculate percentage
-status_pct <- as.data.frame(table(hd$status))
-colnames(status_pct) <- c("status", "count")
-status_pct$percent <- status_pct$count * 100 / nrow(hd)
-
-# Map numeric codes to descriptive labels
-status_pct$status <- factor(status_pct$status, 
-                            levels = c(0, 1, 2),
-                            labels = c("Alive", "Dead", "Dead (Other Causes)"))
-
-# Define custom colors
-custom_colors <- c("Alive" = "green", "Dead" = "red", "Dead (Other Causes)" = "orange")
-
-# Create the pie chart
-ggplot(status_pct, aes(x = "", y = percent, fill = status)) +
-  geom_bar(stat = "identity", width = 1) +
-  coord_polar("y") +
-  labs(title = "Status Distribution in hd", y = "", x = "") +
-  geom_text(aes(label = paste0(round(percent, 1), "%")), 
-            position = position_stack(vjust = 0.5), color = "black") +
-  scale_fill_manual(values = custom_colors) +
-  theme_void() +
-  theme(legend.title = element_blank())
+library(readr)
+library(dplyr)
 ```
 
+### 1) METABRIC
 
-#### look at overall bioportal
+We can download METABRIC directly from CBioPortal:
 
 ```{r}
 # Load bioportal object 
@@ -85,452 +31,114 @@ print(study)$name
 
 print(study$studyId)
 # Get Clinical Data
-clinical_data <- clinicalData(api = cbio, studyId = study$studyId)
+mb_clinical_data <- clinicalData(api = cbio, studyId = study$studyId)
 
 study_id = study$studyId
 
 # Check for relevant columns
-colnames_lower <- tolower(colnames(clinical_data))
+colnames_lower <- tolower(colnames(mb_clinical_data))
 
 keywords <- c("vital", "cause", "progression")
 
 #Loop through all column names
-for (colname in colnames(clinical_data)) {
+for (colname in colnames(mb_clinical_data)) {
   if (any(grepl(paste(keywords, collapse = "|"), tolower(colname)))) {
     cat("Column:", colname, "\n")
-    print(table(clinical_data[[colname]], useNA="ifany"))
+    print(table(mb_clinical_data[[colname]], useNA="ifany"))
     cat("\n")
   }
 }
 
-```
-
-
-```{r}
-library(stringr)
-cbio <- cBioPortal()
-studies <- getStudies(cbio)
-
-length(studies$name)
-```
-
-```{r}
-
-non_tcga <- studies[!grepl("tcga", studies$name, ignore.case = TRUE), ]
-
-# number of datasets
-nrow(non_tcga)
-
-```
-
-#### Datasets type Disease progression and recurrence
-
-Which datasets have recurrence/progression information?
-
-```{r}
-library(stringr)
-cbio <- cBioPortal()
-studies <- getStudies(cbio)
-
-keywords <- c("recurrence", "progression", "DFS", "PFS")
-
-studies_with_prog <- vector("list", length = nrow(studies))
-clinical_dfs <- list()
-
-
-for (i in 1:nrow(studies)) {
-  study_id <- studies$studyId[i]
-  study_name <- studies$name[i]
-  
-  # we will ignore tgca cause we are downloding them from source
-  if (grepl("tcga", study_id, ignore.case = TRUE)) next
-
-  # pull the clinical data
-  cols <- tryCatch({
-    clin <- clinicalData(api = cbio, studyId = study_id)
-    colnames(clin)
-  }, error = function(e) NULL)
-  
-  if (!is.null(clin)) {
-    cols <- colnames(clin)
-    
-    if (any(str_detect(tolower(cols), paste(keywords, collapse = "|")))) {
-      cat(study_id, "-", study_name, "\n")
-      # Save dataframe in a list, named by studyId
-      clinical_dfs[[study_id]] <- clin
-    }
-  }
-}
-
-
-# remove NULLs
-studies_with_prog <- unlist(studies_with_prog)
-
-names(clinical_dfs)
-clinical_dfs[[1]]
-```
-
-So we have gotten 37 datasets that have some sort of information regarding recurrence/disease progression. 
-We want to make sure we have information about the DFS, which is disease free survival, that would be used instead of OS (overall survival) as time. 
-
-Some of the datasets have Recurrence data but not vital_status or cause_of_death information, which is a bit weird. 
-
-```{r}
-head(clinical_dfs[["blca_nmibc_2017"]])
-```
-
-Other datasets have OS_Status and PFS_status but we are not sure of the cause of death.
-
-```{r}
-head(clinical_dfs[["bm_nsclc_mskcc_2023"]])
-```
-
-However, here we can actually determine it based on PFS_status and OS_status. 
-
-
-```{r}
-library(dplyr)
-library(stringr)
-process_clinical_dfs <- list()
-# Function that processes ONE clinical dataframe
-process_clinical <- function(clin, study_id) {
-  
-  idx <- grep("vital_status|cause_of_death|last_status|patient_death_reason", tolower(colnames(clin)))
-  relevant_cols <- colnames(clin)[idx]   # now these are actual names
-  
-  if (length(relevant_cols) == 0) {
-    cat("No vital_status / cause_of_death / last_status / patient_death_reason columns in study:", study_id, "\n")
-    return(NULL)
-  }
-  
-  cat("Processing study:", study_id, "with columns:", paste(relevant_cols, collapse = ", "), "\n")
-  
-  for (col in relevant_cols) {
-    tmp <- paste0(".tmp_", col)
-
-    clin <- clin %>%
-        mutate(!!tmp := tolower(str_squish(as.character(.data[[col]])))) %>%
-        left_join(mapping, by = setNames("raw_value", tmp)) %>%
-        rename_with(~ paste0(col, "_PFI.cr"), .cols = standard) %>%
-        select(-all_of(tmp))
-    
-  }
-  clin
-}
-
-
-for (study_id in names(clinical_dfs)) {
-  clin <- as.data.frame(clinical_dfs[[study_id]])
-  out  <- process_clinical(clin, study_id)
-  if (!is.null(out)) {
-    process_clinical_dfs[[study_id]] <- out
-  }
-}
-```
-
-```{r}
-process_clinical_dfs[["uec_cptac_gdc"]][16:25, c("VITAL_STATUS", "VITAL_STATUS_PFI.cr", "CAUSE_OF_DEATH", "CAUSE_OF_DEATH_PFI.cr")]
-```
-We can create just a single column that can define Competing risks based on both Vital status pfi and cause of death pfi. 
-
-```{r}
-for (study_id in names(process_clinical_dfs)) {
-  clin <- process_clinical_dfs[[study_id]]
-  
-  if (all(c("VITAL_STATUS_PFI.cr", "CAUSE_OF_DEATH_PFI.cr") %in% colnames(clin))) {
-    cat("Processing:", study_id, "\n")
-    
-    clin <- clin %>%
-      mutate(PFI.cr = coalesce(CAUSE_OF_DEATH_PFI.cr, VITAL_STATUS_PFI.cr)) %>%
-      select(-VITAL_STATUS_PFI.cr) %>%
-      select(-CAUSE_OF_DEATH_PFI.cr)
-    
-    process_clinical_dfs[[study_id]] <- clin
-  } else {
-    cat("Skipping:", study_id, "(having only one of the columns)\n")
-  }
-}
-```
-```{r}
-process_clinical_dfs[["uec_cptac_gdc"]][16:25, c("VITAL_STATUS", "CAUSE_OF_DEATH", "PFI.cr")]
-```
-
-For those with just vital status, it would normally carry more information
-
-```{r}
-head(process_clinical_dfs[["blca_plasmacytoid_mskcc_2016"]][, c("VITAL_STATUS", "VITAL_STATUS_PFI.cr")])
-```
-
-
-Some cases are strange: 
-
-```{r}
-process_clinical_dfs[["urcc_mskcc_2016"]][,c("LAST_STATUS", "LAST_STATUS_PFI.cr", "PATIENT_DEATH_REASON", "PATIENT_DEATH_REASON_PFI.cr")]
-
-
-process_clinical_dfs[["urcc_mskcc_2016"]] <- process_clinical_dfs[["urcc_mskcc_2016"]] %>%
-  mutate(PFI.cr = coalesce(PATIENT_DEATH_REASON_PFI.cr, LAST_STATUS_PFI.cr)) %>%
-  select(-LAST_STATUS_PFI.cr) %>%
-  select(-PATIENT_DEATH_REASON_PFI.cr)
-
-process_clinical_dfs[["urcc_mskcc_2016"]]
-```
-
-
-Leaving it in here.... 
-
-We need to look at the datasets to double check that the competing risk and event of interest has been defined properly in all... and continue with just datasets with no disease progression:
-
-#### Datasets with no aparent diasease progression but other causes of death are clear:
-
-Some datasets will not have recurrence but they will have still competing risks in the form of other causes of death:
-
-Download from cbioportal all datasets, looking for vital status or cause of death indicating competing risks cases:
-
-```{r}
-
-cbio <- cBioPortal()
-studies <- getStudies(cbio)
-
-# Keywords to match columns
-keywords <- c("vital_status", "cause_of_death", "recurrence", "progression", "last_status")
-
-# Empty results list
-results_list <- list()
-
-# Function to extract matching info per study
-process_study <- function(study_id, study_name) {
-  cat("Processing:", study_id, "\n")
-  tryCatch({
-    clinical_data <- clinicalData(api = cbio, studyId = study_id)
-    
-    for (colname in colnames(clinical_data)) {
-      if (any(grepl(paste(keywords, collapse = "|"), tolower(colname)))) {
-        tab <- table(clinical_data[[colname]], useNA = "ifany")
-        df <- as.data.frame(tab)
-        colnames(df) <- c("value", "count")
-        df$columnName <- colname
-        df$studyId <- study_id
-        df$studyName <- study_name
-        results_list[[length(results_list) + 1]] <<- df
-      }
-    }
-  }, error = function(e) {
-    message("Failed:", study_id)
-  })
-}
-
-# Loop over studies
-for (i in 1:nrow(studies)) {
-  process_study(studies$studyId[i], studies$name[i])
-}
-
-# Combine results
-results_df <- bind_rows(results_list)
-
-# Reorder columns
-results_df <- results_df %>%
-  select(studyId, studyName, columnName, value, count)
-
-# Save to CSV
-#write.csv(results_df, "competing_risks_column_summary.csv", row.names = FALSE)
-
-# Preview
-results_df
-
-```
-
-There are lots of different ways to define the outcomes:
-
-DOD = Dead of Disease, patient died due to the primary cancer (event of interest in disease-specific survival).
-
-DOC = Dead of Other Cause, patient died, but not from the primary cancer (competing event in DSS).
-
-NED = No Evidence of Disease, patient is alive and has no detectable tumor at last follow-up (typically censored in survival analysis).
-
-AWD = Alive With Disease, patient is alive, but there is still persistent or recurrent disease (also censored in survival analysis, unless your endpoint is progression).
-
-DUK = Death of Unknown Disease, patient died but unknown cause 
-
-
-```{r}
-length(unique(results_df$value))
-```
-
-```{r}
-library(tibble)
-
-mapping <- tribble(
-  ~raw_value, ~standard,
-
-  # Alive / censored / unknown
-  "awd", "alive",
-  "awd-m", "alive",
-  "ned", "alive",
-  "vgpr", "alive",   # very good partial response
-  "ned-m", "alive",
-  "alive", "alive",
-  "living", "alive",
-  "no", "alive",
-  "0", "alive",
-  "ltf", "alive",    # lost to follow up
-  "lost at follow up", "alive",
-  "alive or censored", "alive",
-  "stable disease/no evidence of disease", "alive",
-  "alive - disease status unknown", "alive",
-  "alive - with disease", "alive",
-  "alive - without disease", "alive",
-  "no evidence of disease", "alive",
-  "unknown", NA,
-  "<na>", NA,
-  "no follow up", NA,
-
-  # Cancer-related death (event of interest)
-  "dod", "cancer_death",
-  "died of disease", "cancer_death",
-  "dead-disease", "cancer_death",
-  "dead-treatment", "cancer_death",
-  "cancer related", "cancer_death",
-  "deceased - of disease", "cancer_death",
-  "malignant neoplasm", "cancer_death",
-  "maligant brain neoplasm", "cancer_death",
-  "malignant brain neoplasm", "cancer_death",
-  "malignant nervous system neoplasm", "cancer_death",
-  "multiple malignancies", "cancer_death",
-  "glioblastoma progression", "cancer_death",
-  "gbm", "cancer_death",
-  "1", "cancer_death",
-
-  # Progression as cancer_death
-  "death from kidney cancer", "cancer_death",
-  "ropd", "cancer_death", # relapse or progressive disease
-  "progression of brain cancer", "cancer_death",
-  "progressive disease", "cancer_death",
-  "progression", "cancer_death",
-  "cancerous cachexia", "cancer_death",
-  "prostate carcinoma", "cancer_death",
-  "pancreatic carcinoma", "cancer_death",
-  "pancreatic tumor", "cancer_death",
-  "ovary cancer", "cancer_death",
-  "uterine cancer", "cancer_death",
-  "rectal cancer", "cancer_death",
-  "colon cancer", "cancer_death",
-  "bladder cancer", "cancer_death",
-  "esophagus cancer", "cancer_death",
-  "labia cancer", "cancer_death",
-  "lung cancer", "cancer_death",
-  "mesothelioma", "cancer_death",
-  "myeloid leukemia", "cancer_death",
-  "non-hodgkin lymphoma", "cancer_death",
-  "malignant brain tumor", "cancer_death",
-
-  # Other / competing deaths
-  "doc", "other_death",
-  "not cancer related", "other_death",
-  "not cancer-related", "other_death",
-  "died of other causes", "other_death",
-  "death from other cause", "other_death",
-  "dead-other", "other_death",
-  "cardiovascular disorder, nos", "other_death",
-  "cardiovascular disease", "other_death",
-  "cardiac infarction", "other_death",
-  "infection", "other_death",
-  "accident", "other_death",
-  "surgical complications", "other_death",
-  "complication due to medical/surgical care", "other_death",
-  "respiratory disease", "other_death",
-  "respiratory failure", "other_death",
-  "respiratory failure, brain edema?", "other_death",
-  "severe acute pneumonia", "other_death",
-  "pneumonia after fracture of lower limb", "other_death",
-  "epilepsy", "other_death",
-  "fall with head trauma", "other_death",
-  "cns-related illness", "other_death",
-  "disease of digestive system", "other_death",
-  "disease of genitourinary system", "other_death",
-  "oedema of the left part of the tumor in the postoperative period", "other_death",
-  "post op pe", "other_death", # post-op pulmonary embolism
-  "cerebral edema, brain dislocation", "other_death",
-  "other : ischemic stroke", "other_death",
-  "other : mof- multiple organ failure", "other_death",
-  "other: brain edema", "other_death",
-  "other: heart disorder", "other_death",
-  "unknown cause", "other_death",
-  "died perioperatively", "other_death",
-  "dcd", "other_death",
-  "deceased - of other cause", "other_death",
-
-  # Ambiguous deaths
-  "dead", "any_death",
-  "deceased - of unknown cause", "any_death",
-  "duk", "any_death",
-  "duc", "any_death",
-  "deceased", "any_death",
-  "yes", "any_death",
-  "death from unknown causes", "any_death",
-  "dead-unknown", "any_death",
-  "d of uc", "any_death"
-)
+head(mb_clinical_data)
 
 ```
 
 ```{r}
-df <- results_df %>%
-  left_join(mapping, by = c(value = "raw_value")) %>%
-  mutate(
-    status_DSS = case_when(
-      standard == "cancer_death" ~ 1,
-      standard == "other_death"  ~ 2,
-      standard == "alive"        ~ 0,
-      standard == "any_death"    ~ NA,
-      TRUE ~ NA_real_
-    )
-  )
+status_pct <- as.data.frame(table(mb_clinical_data$VITAL_STATUS, useNA="ifany"))
+colnames(status_pct) <- c("status", "count")
+status_pct$percent <- status_pct$count * 100 / nrow(mb_clinical_data)
 
-df
+custom_colors <- c("Living" = "green", "Died of Disease" = "red", "Died of Other Causes" = "orange")
+
+# Create plot
+ggplot(status_pct, aes(x = "", y = percent, fill = status)) +
+  geom_bar(stat = "identity", width = 1) +
+  coord_polar("y") +
+  labs(title = paste0("Status Distribution in MB n=", nrow(mb_clinical_data)), y = "", x = "") +
+  geom_text(aes(label = paste0(round(percent, 1), "%")), 
+            position = position_stack(vjust = 0.5), color = "black") +
+  scale_fill_manual(values = custom_colors) +
+  theme_void() +
+  theme(legend.title = element_blank())
 ```
 
-Check the number of 0,1 and 2 per study:
+
+### 2) Hodgkin's disease
+
+Another dataset is the HD from Cata's review paper:
 
 ```{r}
-df %>% 
-  filter(!is.na(status_DSS)) %>%
-  group_by(studyId, columnName, status_DSS) %>%
-  summarise(n = sum(count, na.rm = TRUE), .groups = "drop")
-```
-Check it as percentages
+hd <- read_csv("../Datasets/hd.csv")
 
-```{r}
-df_summary <- df %>%
-  filter(!is.na(status_DSS)) %>%
-  group_by(studyId, columnName, status_DSS) %>%
-  summarise(n = sum(count, na.rm = TRUE), .groups = "drop_last") %>%
-  mutate(
-    pct = round(100 * n / sum(n), 1)
-  ) %>%
-  ungroup()
+table(hd$status) * 100 / nrow(hd)
 
-df_summary
-```
-
-Select those that have at least >10\% of competing risks and print the study ids
-
-```{r}
-coad_silu_2022
-METABRIC
-ampca_bcm_2016
-acyc_mskcc_2013
-aml_ohsu_2018
-gbm_cptac_2021
-paad_qcmg_uq_2016
 ```
 
 ```{r}
-cbio_df <- read.csv("competing_risks_column_summary.csv")
+# Calculate percentage
+status_pct <- as.data.frame(table(hd$status, useNA="ifany"))
+colnames(status_pct) <- c("status", "count")
+status_pct$percent <- status_pct$count * 100 / nrow(hd)
 
-unique(cbio_df$studyId)
+# Map numeric codes to descriptive labels
+status_pct$status <- factor(status_pct$status, 
+                            levels = c(0, 1, 2),
+                            labels = c("Alive", "Dead", "Dead (Other Causes)"))
 
-for (study_id in unique(cbio_df$studyId)) {
-  
-}
+custom_colors <- c("Alive" = "green", "Dead" = "red", "Dead (Other Causes)" = "orange")
+
+# Create plot
+ggplot(status_pct, aes(x = "", y = percent, fill = status)) +
+  geom_bar(stat = "identity", width = 1) +
+  coord_polar("y") +
+  labs(title = paste0("Status Distribution in hd n=", nrow(hd)), y = "", x = "") +
+  geom_text(aes(label = paste0(round(percent, 1), "%")), 
+            position = position_stack(vjust = 0.5), color = "black") +
+  scale_fill_manual(values = custom_colors) +
+  theme_void() +
+  theme(legend.title = element_blank())
 ```
+
+### 3) PBC 
+
+Used in Neural Fine-grey paper: 
+
+PBC (Therneau et al., 2000) comprises 25
+covariates in 312 patients over a 10-year randomised control trial to measure the impact of D-penicillamine on Primary Biliary
+Cholangitis (PBC). Death on the waiting list
+is the primary outcome with transplant being a competing risk
+
+```{r}
+pbc <- survival::pbc
+
+pbc
+
+# Calculate percentage
+status_pct <- as.data.frame(table(pbc$status, useNA="ifany"))
+colnames(status_pct) <- c("status", "count")
+status_pct$percent <- status_pct$count * 100 / nrow(pbc)
+
+custom_colors <- c("0" = "green", "1" = "red", "2" = "orange")
+
+# Create plot
+ggplot(status_pct, aes(x = "", y = percent, fill = status)) +
+  geom_bar(stat = "identity", width = 1) +
+  coord_polar("y") +
+  labs(title = paste0("Status Distribution in PBC n=", nrow(pbc)), y = "", x = "") +
+  geom_text(aes(label = paste0(round(percent, 1), "%")), 
+            position = position_stack(vjust = 0.5), color = "black") +
+  scale_fill_manual(values = custom_colors) +
+  theme_void() +
+  theme(legend.title = element_blank())
+```
+

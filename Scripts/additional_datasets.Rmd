@@ -1,0 +1,769 @@
+---
+title: "PANCAN"
+output: html_document
+date: "2025-08-07"
+---
+
+
+## Additional sources of datasets:
+
+```{r}
+library(httr)
+library(jsonlite)
+library(cBioPortalData)
+library(dplyr)
+library(openxlsx)
+library(ggplot2)
+library(tidyr)
+library(knitr)
+```
+
+### 1) Pancancer altas
+
+https://gdc.cancer.gov/about-data/publications/pancanatlas
+
+TCGA provides a comprehensive repository of genomic and clinical data from over 11,000 patients across 33 cancer types. The datasets are multimodal. 
+
+Recommended use of the endpoints:		
+For clinical outcome endpoints, we recommend the use of PFI for progression-free interval, and OS for overall survival. Both endpoints are relatively accurate. Given the relatively short follow-up time, PFI is preferred over OS. Detailed recommendations please refer to Table 3 in the accompanying paper. DFI was derived based on data fields of "treatment_outcome_first_course", "residual_tumor", and "margin_status". The endpoint is relatively accurate. For SKCM, THYM, UVM, DFI is not available. DSS is relatively accurate for CESC, PAAD, and UVM, and is approximated for other tumor types.	
+
+
+Supplemental endpoints		
+PFI.1: progression-free interval event, 1 for patient having new tumor event whether it was a progression of disease, local recurrence, distant metastasis, new primary tumor of the cancer, or died with the cancer without new tumor event, , including cases with a new tumor event whose type is N/A. 0 for censored otherwise. New primary tumor in other organ was censored.	
+PFI.time.1: progression-free interval time in days, for events, either new_tumor_event_dx_days_to or death_days_to,  whichever is applicable; or for censored cases, either last_contact_days_to or death_days_to, whichever is applicable.		
+PFI.2: progression-free interval event, 1 for patient having new tumor event whether it was a progression of disease, local recurrence, distant metastasis, new primary tumor of the cancer, or died with the cancer without new tumor event, excluding cases with a new tumor event whose type is N/A. 0 for censored otherwise. New primary tumor in other organ was censored.	
+PFI.time.2: progression-free interval time in days, for events, either new_tumor_event_dx_days_to or death_days_to,  whichever is applicable; or for censored cases, either last_contact_days_to or death_days_to, whichever is applicable.		
+PFS: progression-free survival event, 1 for patient having new tumor event whether it was a progression of disease, local recurrence, distant metastasis, new primary tumors all sites , or otherwise, died with any caurses. Cases with a new tumor event whose type is N/A is included. 0 for censored otherwise. 	
+PFS.time: progression-free survival time in days, for events, either new_tumor_event_dx_days_to or death_days_to,  whichever is applicable; or for censored cases, either last_contact_days_to or death_days_to, whichever is applicable.		
+		
+Endpoints with Competing risk events		
+DSS_cr: disease-specific survival with competing risk events, 0 for censored, 1 for DSS event of interest, 2 for competing risk death.		
+DSS.time.cr: disease-specific survival time in days, whose values are the same as DSS.time in Tab TCGA-CDR.		
+DFI.cr: disease-free interval with competing risk events, 0 for censored, 1 for DFI event of interest, 2 for competing risk death.		
+DFI.time.cr: disease-free interval time in days, whose values are the same as DFI.time in Tab TCGA-CDR.		
+PFI.cr: progression-free interval with competing risk events, 0 for censored, 1 for PFI event of interest, 2 for competing risk death.		
+PFI.time.cr: progression-free interval time in days, whose values are the same as PFI.time in Tab TCGA-CDR.		
+PFI.1.cr: progression-free interval (PFI.1) with competing risk events, 0 for censored, 1 for PFI.1 event of interest, 2 for competing risk death.		
+PFI.time.1.cr: progression-free interval time in days, whose values are the same as PFI.time.1		
+PFI.2.cr: progression-free interval (PFI.2) with competing risk events, 0 for censored, 1 for PFI.2 event of interest, 2 for competing risk death.		
+PFI.time.2.cr: progression-free interval time in days, whose values are the same as PFI.time.2		
+
+```{r}
+
+clinical = "../Datasets/clinical_PANCAN_patient_with_followup.tsv"
+
+follow_up= "../Datasets/TCGA-CDR-SupplementalTableS1.xlsx"
+
+```
+
+
+```{r}
+##  follow up with more cancers
+pancat_follow_up = read.xlsx(follow_up, sheet="ExtraEndpoints")
+
+
+pancat_follow_up <- pancat_follow_up %>%
+  group_by(type, PFI.cr) %>%
+  summarise(n = n()) %>% 
+  mutate(pct = n / sum(n) * 100) %>% 
+  ungroup() 
+
+head(pancat_follow_up)
+```
+```{r}
+length(unique(pancat_follow_up$type))
+```
+
+Since ~ 10 percent of competing risks starts to be problematic:
+
+```{r subset by percentage}
+types_considered <- pancat_follow_up[(pancat_follow_up$PFI.cr == 2 & pancat_follow_up$pct >= 10), ]$type
+
+types_considered
+
+pancat_follow_up$PFI.cr <- as.factor(pancat_follow_up$PFI.cr)
+pancat_follow_up <- pancat_follow_up[pancat_follow_up$type %in% types_considered, ]
+
+```
+
+
+```{r}
+pancat_follow_up
+```
+```{r}
+as_latex <- pancat_follow_up %>% 
+  group_by(type) %>% 
+  mutate(TotalN = sum(n)) %>%                # compute total per cancer type
+  ungroup() %>%
+  mutate(n=NULL) %>%
+  pivot_wider(names_from = PFI.cr, values_from = pct, names_prefix="PFI.CR=") 
+
+print(as_latex)
+
+latex <- kable(as_latex, format = "latex", booktabs = TRUE,
+      caption = "Distribution of PFI.cr by cancer type")
+```
+
+
+```{r}
+pfidata <- pancat_follow_up
+# Define custom colors
+pfidata$color <- case_when(
+  pfidata$PFI.cr == "0" ~ "green",
+  pfidata$PFI.cr == "1" ~ "red",
+  pfidata$PFI.cr == "2" ~ "orange",
+  TRUE ~ "gray"
+)
+
+for (t in unique(pfidata$type)){
+  # Create pie chart
+  g <- ggplot(pfidata[pfidata$type == t,], aes(x = "", y = n, fill = PFI.cr)) +
+    geom_bar(stat = "identity", width = 1) +
+    coord_polar(theta = "y") +
+    scale_fill_manual(values = pfidata$color) +
+    geom_text(aes(label = paste0(round(pct, 1), "%")), 
+            position = position_stack(vjust = 0.5), color = "black") +
+    labs(title = paste0( "Cancer type ", t, ", Patients n=", sum(pfidata[pfidata$type == t,]$n)), fill = "PFI.cr") +
+    theme_void()
+  print(g)
+}
+
+```
+
+## Clinical
+
+```{r}
+## create table with the clinical data
+pancat_clinical = as.data.frame(read.delim(clinical, sep="\t", header=T))
+
+head(pancat_clinical)
+```
+
+```{r}
+subset_clinical <- pancat_clinical[pancat_clinical$acronym %in% types_considered,]
+head(subset_clinical)
+
+```
+
+
+
+```{r}
+blca_subset <- subset_clinical[subset_clinical$acronym == "BLCA", ]
+blca_subset <- blca_subset[,colSums(!is.na(blca_subset) & blca_subset != "") > 0]
+blca_subset
+```
+
+We need to take a decision about how to deal with dataset covariates, and preprocessing. 
+
+
+### 2) CBioPortal 
+
+How many studies do we have in CBioPortal?
+
+https://www.cbioportal.org/datasets
+
+```{r}
+cbio <- cBioPortal()
+studies <- getStudies(cbio)
+
+length(studies$name)
+```
+
+Since we are looking at TCGA datasets in another file.
+
+```{r}
+
+non_tcga <- studies[!grepl("tcga", studies$name, ignore.case = TRUE), ]
+
+# number of datasets non tcga
+nrow(non_tcga)
+
+```
+
+To evaluate if we can determine event of interest and competing risks:
+
+Download from cbioportal all datasets, looking for vital status or cause of death indicating competing risks cases
+
+```{r}
+
+cbio <- cBioPortal()
+studies <- getStudies(cbio)
+
+# Keywords to match columns
+keywords <- c("vital_status", "cause_of_death", "last_status")
+
+# Empty results list
+results_list <- list()
+
+# Function to extract matching info per study
+process_study <- function(study_id, study_name) {
+  cat("Processing:", study_id, "\n")
+  tryCatch({
+    clinical_data <- clinicalData(api = cbio, studyId = study_id)
+    if (grepl("tcga", study_id, ignore.case = TRUE)) next
+
+    for (colname in colnames(clinical_data)) {
+      if (any(grepl(paste(keywords, collapse = "|"), tolower(colname)))) {
+        tab <- table(clinical_data[[colname]], useNA = "ifany")
+        df <- as.data.frame(tab)
+        colnames(df) <- c("value", "count")
+        df$columnName <- colname
+        df$studyId <- study_id
+        df$studyName <- study_name
+        results_list[[length(results_list) + 1]] <<- df
+      }
+    }
+  }, error = function(e) {
+    message("Failed:", study_id)
+  })
+}
+
+# Loop over studies
+for (i in 1:nrow(studies)) {
+  process_study(studies$studyId[i], studies$name[i])
+}
+
+# Combine results
+results_df <- bind_rows(results_list)
+
+# Reorder columns
+results_df <- results_df %>%
+  select(studyId, studyName, columnName, value, count)
+
+# Save to CSV
+#write.csv(results_df, "competing_risks_column_summary.csv", row.names = FALSE)
+
+# Preview
+head(results_df)
+
+```
+
+There are lots of different ways to define the outcomes for instance
+
+DOD = Dead of Disease, patient died due to the primary cancer (event of interest in disease-specific survival).
+
+DOC = Dead of Other Cause, patient died, but not from the primary cancer (competing event in DSS).
+
+NED = No Evidence of Disease, patient is alive and has no detectable tumor at last follow-up (typically censored in survival analysis).
+
+AWD = Alive With Disease, patient is alive, but there is still persistent or recurrent disease (also censored in survival analysis, unless your endpoint is progression).
+
+DUK = Death of Unknown Disease, patient died but unknown cause 
+
+
+```{r}
+length(unique(results_df$value))
+```
+
+
+Looking at those values, we can build a map to consider them event of interest, alive, competing risk (other cause) or any death (we do not know what they died of):
+
+```{r}
+library(tibble)
+
+mapping <- tribble(
+  ~raw_value, ~standard,
+
+  # Alive / censored / unknown
+  "awd", "alive",
+  "awd-m", "alive",
+  "ned", "alive",
+  "vgpr", "alive",   # very good partial response
+  "ned-m", "alive",
+  "alive", "alive",
+  "living", "alive",
+  "no", "alive",
+  "0", "alive",
+  "ltf", "alive",    # lost to follow up
+  "lost at follow up", "alive",
+  "alive or censored", "alive",
+  "stable disease/no evidence of disease", "alive",
+  "alive - disease status unknown", "alive",
+  "alive - with disease", "alive",
+  "alive - without disease", "alive",
+  "none", "alive",
+  "no evidence of disease", "alive",
+  "unknown", NA,
+  "<na>", NA,
+  "no follow up", NA,
+
+  # Cancer-related death (event of interest)
+  "dod", "cancer_death",
+  "died of disease", "cancer_death",
+  "dead-disease", "cancer_death",
+  "dead-treatment", "cancer_death",
+  "cancer related", "cancer_death",
+  "deceased - of disease", "cancer_death",
+  "malignant neoplasm", "cancer_death",
+  "maligant brain neoplasm", "cancer_death",
+  "malignant brain neoplasm", "cancer_death",
+  "malignant nervous system neoplasm", "cancer_death",
+  "multiple malignancies", "cancer_death",
+  "glioblastoma progression", "cancer_death",
+  "gbm", "cancer_death",
+  "1", "cancer_death",
+  "tumour", "cancer_death",
+
+  # Progression as cancer_death
+  "death from kidney cancer", "cancer_death",
+  "ropd", "cancer_death", # relapse or progressive disease
+  "progression of brain cancer", "cancer_death",
+  "progressive disease", "cancer_death",
+  "progression", "cancer_death",
+  "cancerous cachexia", "cancer_death",
+  "prostate carcinoma", "cancer_death",
+  "pancreatic carcinoma", "cancer_death",
+  "pancreatic tumor", "cancer_death",
+  "ovary cancer", "cancer_death",
+  "uterine cancer", "cancer_death",
+  "rectal cancer", "cancer_death",
+  "colon cancer", "cancer_death",
+  "bladder cancer", "cancer_death",
+  "esophagus cancer", "cancer_death",
+  "labia cancer", "cancer_death",
+  "lung cancer", "cancer_death",
+  "mesothelioma", "cancer_death",
+  "myeloid leukemia", "cancer_death",
+  "malignant brain tumor", "cancer_death",
+
+  # Other / competing deaths
+  "doc", "other_death",
+  "not cancer related", "other_death",
+  "not cancer-related", "other_death",
+  "died of other causes", "other_death",
+  "death from other cause", "other_death",
+  "dead-other", "other_death",
+  "cardiovascular disorder, nos", "other_death",
+  "cardiovascular disease", "other_death",
+  "cardiac infarction", "other_death",
+  "infection", "other_death",
+  "accident", "other_death",
+  "surgical complications", "other_death",
+  "complication due to medical/surgical care", "other_death",
+  "respiratory disease", "other_death",
+  "respiratory failure", "other_death",
+  "respiratory failure, brain edema?", "other_death",
+  "severe acute pneumonia", "other_death",
+  "pneumonia after fracture of lower limb", "other_death",
+  "epilepsy", "other_death",
+  "fall with head trauma", "other_death",
+  "cns-related illness", "other_death",
+  "disease of digestive system", "other_death",
+  "disease of genitourinary system", "other_death",
+  "oedema of the left part of the tumor in the postoperative period", "other_death",
+  "post op pe", "other_death", # post-op pulmonary embolism
+  "cerebral edema, brain dislocation", "other_death",
+  "other : ischemic stroke", "other_death",
+  "other : mof- multiple organ failure", "other_death",
+  "other: brain edema", "other_death",
+  "other: heart disorder", "other_death",
+  "died perioperatively", "other_death",
+  "dcd", "other_death",
+  "deceased - of other cause", "other_death",
+  "non-hodgkin lymphoma", "other_death",
+  "infection", "other_death",
+  "toxicity", "other_death",
+  "tumor and toxicity", "other_death",
+  "medical", "other_death", 
+  "esrd", "other_death", 
+  "smn", "other_death", 
+
+  # Ambiguous deaths
+  "dead", "any_death",
+  "deceased - of unknown cause", "any_death",
+  "duk", "any_death",
+  "duc", "any_death",
+  "deceased", "any_death",
+  "yes", "any_death",
+  "death from unknown causes", "any_death",
+  "dead-unknown", "any_death",
+  "d of uc", "any_death",
+  "unknown cause", "any_death",
+)
+
+```
+
+
+We can define event of interest in two different ways (probably there is more, but just to make it more simple):
+
+- One way is as in TCGA, where the disease progression is also part of the event of interest. In that case the recurrence of the same cancer would be also event of interest. Instead of the Overall Survival (OS) often used to keep track of time to event, Disease Free Survival (DFS) in months or years is used. 
+
+- The second way is to not consider disease progression and just the cancer death as the event of interest. We would consider overall survival to keep track of the time to event. 
+
+Datasets like METABRIC do not consider disease progression. Others like TCGA do. 
+
+#### Datasets types
+
+Which datasets have recurrence/progression information? Can we derive the event of interest from recurrence or not?
+
+Which datasets do have clear death of other causes but not progression information? 
+
+
+
+
+```{r}
+norm <- function(x) {
+  x <- tolower(x)
+  gsub("[^a-z0-9]+", "_", x)
+}
+
+other_variables <- c("recurrence", "progression", "DFS", "PFS", "RFS")
+
+clinical_dfs <- list()
+recurrence_dfs <- list()
+non_recurrence_dfs <- list()
+
+for (i in seq_len(nrow(studies))) {
+  study_id <- studies$studyId[i]
+  # we do not include the tcga
+  if (grepl("tcga", study_id, ignore.case = TRUE)) next
+  
+  clin <- tryCatch(clinicalData(api = cbio, studyId = study_id), error = function(e) NULL)
+  if (is.null(clin)) next
+  
+  cols <- norm(colnames(clin))
+
+  has_core  <- any(c("vital_status", "cause_of_death", "last_status", "patient_death_reason") %in% cols)
+  others    <- norm(other_variables)
+  has_other <- length(others) == 0 || any(str_detect(cols, paste(others, collapse="|")))
+  
+  if (has_core) {
+    clinical_dfs[[study_id]] <- clin
+  }
+  if (has_core & has_other){
+    recurrence_dfs[[study_id]] <- clin
+  }
+  if (has_core & !has_other) {
+    non_recurrence_dfs[[study_id]] <- clin
+  }
+}
+
+# results
+cat("Datasets with core variables \n")
+names(clinical_dfs)
+
+cat("Datasets with core variables and recurrence indicators \n")
+names(recurrence_dfs)
+
+cat("Datasets with core variables but without recurrence \n")
+names(non_recurrence_dfs)
+
+```
+
+
+```{r}
+length(clinical_dfs)
+length(recurrence_dfs)
+length(non_recurrence_dfs)
+```
+
+
+We want to make sure we have information about the DFS, which is disease free survival, that would be used instead of OS (overall survival) as time. 
+
+
+```{r}
+recurrence_dfs[["blca_plasmacytoid_mskcc_2016"]]
+```
+
+
+```{r}
+recurrence_dfs[["brain_cptac_gdc"]]
+```
+
+Processing the files with the mapping:
+
+
+```{r}
+process_recurrence_dfs <- list()
+
+process_clinical <- function(clin, study_id) {
+  
+  idx <- grep("vital_status|cause_of_death|last_status|patient_death_reason", tolower(colnames(clin)))
+  relevant_cols <- colnames(clin)[idx]  
+  
+  if (length(relevant_cols) == 0) {
+    cat("No vital_status / cause_of_death / last_status / patient_death_reason columns in study:", study_id, "\n")
+    return(NULL)
+  }
+  
+  cat("Processing study:", study_id, "with columns:", paste(relevant_cols, collapse = ", "), "\n")
+  
+  for (col in relevant_cols) {
+    tmp <- paste0(".tmp_", col)
+
+    clin <- clin %>%
+        mutate(!!tmp := tolower(str_squish(as.character(.data[[col]])))) %>%
+        left_join(mapping, by = setNames("raw_value", tmp)) %>%
+        rename_with(~ paste0(col, "_DFS.cr"), .cols = standard) %>%
+        select(-all_of(tmp))
+    
+  }
+  clin
+}
+
+
+for (study_id in names(recurrence_dfs)) {
+  clin <- as.data.frame(recurrence_dfs[[study_id]])
+  out  <- process_clinical(clin, study_id)
+  if (!is.null(out)) {
+    process_recurrence_dfs[[study_id]] <- out
+  }
+}
+```
+
+
+```{r}
+process_recurrence_dfs[["blca_plasmacytoid_mskcc_2016"]]
+```
+
+```{r}
+process_recurrence_dfs[["histiocytosis_cobi_msk_2019"]]
+```
+
+
+
+
+
+
+
+
+
+
+```{r}
+process_recurrence_dfs[["brain_cptac_gdc"]]
+```
+```{r}
+process_recurrence_dfs[["coad_silu_2022"]][16:25, c("VITAL_STATUS", "VITAL_STATUS_PFI.cr", "CAUSE_OF_DEATH", "CAUSE_OF_DEATH_PFI.cr")]
+```
+
+```{r}
+table(recurrence_dfs[["bowel_colitis_msk_2022"]][, c("VITAL_STATUS_CODE")], useNA = "ifany")
+```
+
+We can create just a single column that can define Competing risks based on both Vital status pfi and cause of death pfi. 
+
+```{r}
+for (study_id in names(process_clinical_dfs)) {
+  clin <- process_clinical_dfs[[study_id]]
+  
+  if (all(c("VITAL_STATUS_PFI.cr", "CAUSE_OF_DEATH_PFI.cr") %in% colnames(clin))) {
+    cat("Processing:", study_id, "\n")
+    
+    clin <- clin %>%
+      mutate(PFI.cr = coalesce(CAUSE_OF_DEATH_PFI.cr, VITAL_STATUS_PFI.cr)) %>%
+      select(-VITAL_STATUS_PFI.cr) %>%
+      select(-CAUSE_OF_DEATH_PFI.cr)
+    
+    process_clinical_dfs[[study_id]] <- clin
+  } else {
+    cat("Skipping:", study_id, "(having only one of the columns)\n")
+  }
+}
+```
+```{r}
+process_clinical_dfs[["uec_cptac_gdc"]][16:25, c("VITAL_STATUS", "CAUSE_OF_DEATH", "PFI.cr")]
+```
+
+For those with just vital status, it would normally carry more information
+
+```{r}
+head(process_clinical_dfs[["blca_plasmacytoid_mskcc_2016"]][, c("VITAL_STATUS", "VITAL_STATUS_PFI.cr")])
+```
+
+
+Some cases are strange: 
+
+```{r}
+process_clinical_dfs[["urcc_mskcc_2016"]][,c("LAST_STATUS", "LAST_STATUS_PFI.cr", "PATIENT_DEATH_REASON", "PATIENT_DEATH_REASON_PFI.cr")]
+
+
+process_clinical_dfs[["urcc_mskcc_2016"]] <- process_clinical_dfs[["urcc_mskcc_2016"]] %>%
+  mutate(PFI.cr = coalesce(PATIENT_DEATH_REASON_PFI.cr, LAST_STATUS_PFI.cr)) %>%
+  select(-LAST_STATUS_PFI.cr) %>%
+  select(-PATIENT_DEATH_REASON_PFI.cr)
+
+process_clinical_dfs[["urcc_mskcc_2016"]]
+```
+
+
+Leaving it in here.... 
+
+We need to look at the datasets to double check that the competing risk and event of interest has been defined properly in all... and continue with just datasets with no disease progression:
+
+#### Datasets with no aparent diasease progression but other causes of death are clear:
+
+Some datasets will not have recurrence but they will have still competing risks in the form of other causes of death:
+
+
+```{r}
+non_recurrence_dfs
+```
+
+```{r}
+non_recurrence_dfs[["coadread_mskcc"]]
+```
+
+```{r}
+target_vars <- c("vital_status", "cause_of_death", "last_status", "patient_death_reason")
+
+norm_names <- function(x) gsub("[^a-z0-9]+", "_", tolower(x))
+
+summarize_status_vars <- function(dfs, vars = target_vars) {
+  out <- list()
+  vars_norm <- norm_names(vars)
+  
+  for (ds in names(dfs)) {
+    df <- dfs[[ds]]
+    if (is.null(df) || !is.data.frame(df)) next
+    
+    cn_raw  <- colnames(df)
+    cn_norm <- norm_names(cn_raw)
+    
+    # which columns match exactly one of the target vars (after normalization)
+    hit_idx <- which(cn_norm %in% vars_norm)
+    if (!length(hit_idx)) next
+    
+    for (j in hit_idx) {
+      col_raw  <- cn_raw[j]
+      col_norm <- cn_norm[j]
+      
+      # map normalized name back to canonical target name
+      var_name <- vars[match(col_norm, vars_norm)]
+      
+      x <- df[[col_raw]]
+      # coerce to character, trim, treat "" as NA
+      x <- as.character(x)
+      x <- trimws(x)
+      x[x == ""] <- NA
+      
+      # counts including NA
+      tab <- table(x, useNA = "ifany")
+      
+      out[[length(out) + 1]] <- data.frame(
+        dataset  = ds,
+        variable = var_name,
+        column   = col_raw, 
+        value    = names(tab),
+        n        = as.integer(tab),
+        stringsAsFactors = FALSE
+      )
+    }
+  }
+  if (!length(out)) return(data.frame())
+  do.call(rbind, out)
+}
+
+status_summary <- summarize_status_vars(non_recurrence_dfs)
+
+status_summary
+
+by_dataset_var <- split(status_summary, list(status_summary$dataset, status_summary$variable), drop = TRUE)
+
+
+
+```
+
+
+
+Let's use the mapping function: 
+
+
+```{r}
+process_non_recurrence_dfs <- list()
+
+process_clinical <- function(clin, study_id) {
+  
+  idx <- grep("vital_status|cause_of_death|last_status|patient_death_reason", tolower(colnames(clin)))
+  relevant_cols <- colnames(clin)[idx]  
+  
+  if (length(relevant_cols) == 0) {
+    cat("No vital_status / cause_of_death / last_status / patient_death_reason columns in study:", study_id, "\n")
+    return(NULL)
+  }
+  
+  cat("Processing study:", study_id, "with columns:", paste(relevant_cols, collapse = ", "), "\n")
+  
+  for (col in relevant_cols) {
+    tmp <- paste0(".tmp_", col)
+
+    clin <- clin %>%
+        mutate(!!tmp := tolower(str_squish(as.character(.data[[col]])))) %>%
+        left_join(mapping, by = setNames("raw_value", tmp)) %>%
+        rename_with(~ paste0(col, ".cr"), .cols = standard) %>%
+        select(-all_of(tmp))
+    
+  }
+  clin
+}
+
+
+for (study_id in names(non_recurrence_dfs)) {
+  clin <- as.data.frame(non_recurrence_dfs[[study_id]])
+  out  <- process_clinical(clin, study_id)
+  if (!is.null(out)) {
+    process_non_recurrence_dfs[[study_id]] <- out
+  }
+}
+```
+
+
+```{r}
+process_non_recurrence_dfs[["paad_cptac_2021"]][,c("CAUSE_OF_DEATH.cr", "VITAL_STATUS.cr")]
+```
+
+For cases with both we need to coalesce:
+
+```{r}
+
+for (study_id in names(process_non_recurrence_dfs)) {
+  clin <- process_non_recurrence_dfs[[study_id]]
+
+  if (all(c("VITAL_STATUS.cr","CAUSE_OF_DEATH.cr") %in% names(clin))) {
+    cat("Processing:", study_id, "\n")
+    clin <- clin %>%
+      mutate(CR = coalesce(`CAUSE_OF_DEATH.cr`, `VITAL_STATUS.cr`)) %>%
+      select(-`VITAL_STATUS.cr`, -`CAUSE_OF_DEATH.cr`)
+  } else {
+    cat("Skipping:", study_id, "(having only one of the columns)\n")
+    if ("VITAL_STATUS.cr" %in% names(clin)) {
+      names(clin)[names(clin) == "VITAL_STATUS.cr"] <- "CR"
+    } else if ("CAUSE_OF_DEATH.cr" %in% names(clin)) {
+      names(clin)[names(clin) == "CAUSE_OF_DEATH.cr"] <- "CR"
+    } else {
+      clin$CR <- NA_character_
+    }
+  }
+  process_non_recurrence_dfs[[study_id]] <- clin
+}
+
+```
+
+```{r}
+process_non_recurrence_dfs[["paad_cptac_2021"]][,c("CR")]
+```
+
+
+Now it is all recorded in CR. We only want to keep those datasets that have >10% of "other_causes"
+
+
+```{r}
+
+non_recurrence_list <- list()
+for (study_id in names(process_non_recurrence_dfs)) {
+  clin <- process_non_recurrence_dfs[[study_id]]
+  cat("Processing:", study_id, " of size n=", nrow(clin), "\n")
+
+  # as percentages
+  print(100 * prop.table(table(clin$CR, useNA = "ifany")), 1)
+  
+    tryCatch({
+    x <- tolower(trimws(clin$CR))
+    denom <- sum(!is.na(x))
+    prop_other <- if (denom == 0) 0 else mean(x == "other_death", na.rm = TRUE)
+    if (prop_other > 0.10) non_recurrence_list[[study_id]] <- clin
+  }, error = function(e) {})
+}
+```
+
+
+
