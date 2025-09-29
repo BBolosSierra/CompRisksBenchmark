@@ -1,0 +1,146 @@
+---
+title: "NCV"
+output: html_document
+date: "2025-09-25"
+---
+
+```{r}
+source("../R/utils.R")
+source("../R/registry.R")
+source("../R/model_FGR.R")
+source("../R/nested_cv.R")
+```
+
+### Generation of synthetic data
+
+```{r}
+set.seed(123)
+
+df_raw <- sim_cmprks(n=1000)
+
+df <- prepare_data(df_raw, time_col = Tobs, event_col = cause)
+
+```
+
+```{r}
+head(df)
+```
+
+```{r}
+summary(df$time)
+```
+
+```{r}
+table(df$event)
+```
+
+```{r}
+outer <- stratification(df$time, df$event, folds=5)
+print(outer)
+```
+```{r}
+metric_fn <- function(time, event, cif, times, model_obj = NULL, x_new = NULL) {
+
+  brier_rr_mean <- NA_real_
+  if (!is.null(model_obj) && inherits(model_obj, "cr_model_fgr") && !is.null(x_new)) {
+    test_df <- data.frame(
+      time  = as.numeric(time),
+      event = if (is.factor(event)) as.integer(as.character(event)) else as.integer(event),
+      as.data.frame(x_new),
+      check.names = FALSE
+    )
+    brier_rr_mean <- metric_brier_rr_mean_fgr(fgr_model = model_obj,
+                                              test_df   = test_df,
+                                              times     = times,
+                                              cens.method = "ipcw",
+                                              cens.code   = 0)
+  }
+
+}
+
+```
+
+```{r}
+library(Hmisc)
+library(prodlim)
+library(survival)
+
+has_grid = FALSE
+#mdl <- get_cr_model("FGR")
+## outer folds
+results <- vector("list", 5)
+for (v in seq(5)) {
+  cat("Fold: ", v, "\n")
+  split_v <- outer$splits[[v]]
+  train <- rsample::analysis(split_v)
+  test <- rsample::assessment(split_v)
+  
+  # evaluation time
+  times <- quantile(train$time, c(.5, .75, .9))
+  cat("Times: ", times, "\n")
+    
+  x_tr_full <- train[, !(names(train) %in% c("time","event", "status")), drop = FALSE]
+  x_tst     <- test[, !(names(test) %in% c("time","event", "status")), drop = FALSE]
+    
+  if (!has_grid) {
+    cat("Fitting model: ", mdl$info()$name ,"\n")
+    #fit  <- mdl$fit(x = x_tr_full, y_time = train$time, 
+    #                y_event = train$event, args = list())
+    
+    x = x_tr_full
+    y_time = train$time
+    y_event = as.integer(as.character(train$event))
+    
+    causes <- sort(unique(y_event[y_event != 0]))
+  
+    dat <- data.frame(time = as.numeric(y_time), 
+                      event = as.integer(y_event), x, check.names = FALSE)
+    
+    ## build the formula for fit
+    covars <- setdiff(names(dat), c("time","event"))
+    f_full <- stats::reformulate(covars, response = NULL)
+    f_full <- update(f_full, prodlim::Hist(time, event) ~ .)
+    
+    
+    fits <- lapply(causes, function(k) {
+      riskRegression::FGR(f_full, 
+                          data = dat,
+                          cause = k)
+    })
+    
+    fit_obj <- structure(list(causes = causes, fits = fits),
+                         class = c("cr_model_fgr","cr_model"))
+    cat("Predicting CIFs: \n")
+    
+    x_new <- as.data.frame(test[, names(x), drop = FALSE])
+    times <- as.numeric(times)
+    n <- nrow(x_new)
+    K <- length(causes)
+    Tm <- length(times)
+    out <- array(0, dim = c(n, K, Tm))
+    
+    for (j in seq_len(K)) {
+      pj <- riskRegression::predictRisk(fit_obj$fits[[j]], 
+                                        newdata = x_new,
+                                        times = times)
+      out[, j, ] <- as.matrix(pj)
+    }
+    
+    cat("Calculating metrics: \n")
+
+    ### calcultaing them directly
+    mets <- metric_fn(time = test$time,
+                      event = test$event,
+                      cif = out, times = times,
+                      model_obj = fit_obj, x_new = x_tst)
+
+    results[[v]] <- mets
+    print(mets)
+  }
+  results
+}
+
+
+#### look into the IBS results... I do not understand why is not a singe value across times..
+####nprobably the last one is the valid one.. but need to check 
+```

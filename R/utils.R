@@ -1,13 +1,22 @@
-library(dplyr)
 
 # function that unifies datasets 
 prepare_data <- function(df, time_col, event_col) {
-  df %>%
-    rename(time = {{time_col}}, event = {{event_col}}) %>%
-    mutate(event = as.integer(event)) %>%
-    arrange(time)
+  time_col  <- deparse(substitute(time_col))
+  event_col <- deparse(substitute(event_col))
+  
+  nm <- names(df)
+  nm[nm == time_col]  <- "time"
+  nm[nm == event_col] <- "event"
+  names(df) <- nm
+  
+  df$time  <- as.numeric(df$time)
+  df$event <- as.integer(df$event)
+  
+  # Sort by time maybe not necesary 
+  df[order(df$time), , drop = FALSE]
 }
 
+## this is like DeepHit 
 sim_cmprks <- function(n=30000, 
                        p_block = 4,
                        gammas = 10, # y1 = y2 = y3 = 10
@@ -29,7 +38,7 @@ sim_cmprks <- function(n=30000,
   g2_x2 <- as.numeric(x2 %*% gamma2)
   g3_x3 <- as.numeric(x3 %*% gamma3)
   
-  # quadatic effects 
+  # quadratic effects 
   lambda1 <- exp(g3_x3**2 + g1_x1)
   lambda2 <- exp(g3_x3**2 + g2_x2)
   
@@ -73,5 +82,51 @@ sim_cmprks <- function(n=30000,
   #browser()
   data.frame(Tobs, status, cause, x1, x2, x3)
   
+}
+
+stratification <- function(time, event, folds = 5) {
+  # stratification by event
+  df$event <- factor(df$event)
+  # sample
+  rsample::vfold_cv(df, v = 5, strata = "event")
   
+}
+
+metric_brier_rr_mean_fgr <- function(fgr_model, test_df, times,
+                                     cens.method = "ipcw", cens.code = 0) {
+  
+  times <- as.numeric(times)
+
+  f_score <- Hist(time, event) ~ 1
+  
+  K <- length(fgr_model$causes)
+  
+  cause_scores <- list()
+  cause_ibs    <- list()
+  for (j in seq_len(K)) {
+    cause_j <- fgr_model$causes[j]
+    
+    sc <- tryCatch(
+      riskRegression::Score(
+        object        = list(FGR = fgr_model$fits[[j]]),
+        formula       = f_score,
+        data          = test_df,
+        metrics       = c("brier"),
+        cause         = cause_j,
+        times         = times,
+        cens.method   = cens.method,
+        cens.code     = cens.code,
+        summary       = "ibs"
+      ),
+      error = function(e) NULL
+    )
+    br  <- sc$Brier$score[model == "FGR", Brier]
+    ibs <- sc$Brier$score[model == "FGR", IBS] 
+    #browser()
+    cause_scores[[j]] <- br
+    cause_ibs[[j]]    <- ibs
+    
+  }
+
+  list(cause_scores = cause_scores, cause_ibs = cause_ibs)
 }
