@@ -2,8 +2,8 @@
 ## df data frame with time, event and covariates
 ## model_key character name of registered model 
 ## grid data frame with hyper parameter grid
-## F number of outer folds
-## I number of inner folds
+## V number of outer folds
+## J number of inner folds
 ## seed
 ## metric_fn function that gives a score 
 ## maybe add parallelization
