@@ -262,6 +262,20 @@ summary(data)
 
 ### 5) Framingham 
 
+```{r}
+#install.packages("riskCommunicator")
+
+library(riskCommunicator)
+```
+```{r}
+print(framingham, width = Inf)
+```
+
+```{r}
+table(framingham$DEATH, useNA="ifany")
+```
+
+Need to define the competing risk event 
 
 ### 6) SEER
 
