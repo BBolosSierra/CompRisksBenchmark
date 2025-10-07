@@ -128,7 +128,7 @@ for (v in seq(5)) {
     
     cat("Calculating metrics: \n")
 
-    ### calcultaing them directly
+    ### calculating them directly
     mets <- metric_fn(time = test$time,
                       event = test$event,
                       cif = out, times = times,
