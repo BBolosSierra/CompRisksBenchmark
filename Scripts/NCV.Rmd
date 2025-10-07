@@ -16,9 +16,11 @@ source("../R/nested_cv.R")
 ```{r}
 set.seed(123)
 
-df_raw <- sim_cmprks(n=1000)
+df_raw <- sim_cmprks(n=1000, gammas=10)
 
 df <- prepare_data(df_raw, time_col = Tobs, event_col = cause)
+
+df <- df[, !(names(df) %in% c("status"))]
 
 ```
 
@@ -29,6 +31,9 @@ head(df)
 ```{r}
 summary(df$time)
 ```
+```{r}
+hist(df$time, breaks = 100)
+```
 
 ```{r}
 table(df$event)
@@ -38,27 +43,7 @@ table(df$event)
 outer <- stratification(df$time, df$event, folds=5)
 print(outer)
 ```
-```{r}
-metric_fn <- function(time, event, cif, times, model_obj = NULL, x_new = NULL) {
 
-  brier_rr_mean <- NA_real_
-  if (!is.null(model_obj) && inherits(model_obj, "cr_model_fgr") && !is.null(x_new)) {
-    test_df <- data.frame(
-      time  = as.numeric(time),
-      event = if (is.factor(event)) as.integer(as.character(event)) else as.integer(event),
-      as.data.frame(x_new),
-      check.names = FALSE
-    )
-    brier_rr_mean <- metric_brier_rr_mean_fgr(fgr_model = model_obj,
-                                              test_df   = test_df,
-                                              times     = times,
-                                              cens.method = "ipcw",
-                                              cens.code   = 0)
-  }
-
-}
-
-```
 
 ```{r}
 library(Hmisc)
@@ -131,8 +116,10 @@ for (v in seq(5)) {
     ### calculating them directly
     mets <- metric_fn(time = test$time,
                       event = test$event,
-                      cif = out, times = times,
-                      model_obj = fit_obj, x_new = x_tst)
+                      cif = out, 
+                      times = times,
+                      fit_obj = fit_obj,
+                      x_new = x_tst)
 
     results[[v]] <- mets
     print(mets)
@@ -144,3 +131,38 @@ for (v in seq(5)) {
 #### look into the IBS results... I do not understand why is not a singe value across times..
 ####nprobably the last one is the valid one.. but need to check 
 ```
+
+### Using the registry
+
+Similar to this idea: https://rdrr.io/cran/mlflow/src/R/model-registry.R
+
+```{r}
+list_models()
+
+mdl <- get_cr_model("FGR")
+fit <- mdl$fit(x, y_time, y_event, args=list())
+cif <- mdl$predict_cif(fit, x_new, times)
+mdl$info()
+```
+To be used in the nested 5fold CV
+
+```{r}
+# generating a grid
+times <- quantile(train$time, c(.5, .75, .9))
+
+results <- nested_cv(df = df, 
+          model_key = "FGR", 
+          grid = NULL,
+          times = times, 
+          V = 5, J = 3, 
+          seed = 123,
+          metric_fn = metric_fn
+          )
+
+
+```
+
+```{r}
+results
+```
+

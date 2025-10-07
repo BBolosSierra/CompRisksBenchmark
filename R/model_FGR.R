@@ -13,7 +13,7 @@ register_cr_model(
     x <- as.data.frame(x)
     y_time <- as.numeric(y_time)
     # causes
-    y_event = as.integer(as.character(train$event))
+    y_event = as.integer(as.character(y_event))
     causes <- sort(unique(y_event[y_event != 0]))
     
     dat <- data.frame(time = as.numeric(y_time), 
@@ -34,17 +34,17 @@ register_cr_model(
   },
   
   ## Second action is to predict the CIF
-  predict_cif = function(model, x_new, times) {
+  predict_cif = function(fit_obj, x_new, times) {
     
     x_new <- as.data.frame(x_new)
     times <- as.numeric(times)
     n <- nrow(x_new)
-    K <- length(model$causes)
+    K <- length(fit_obj$causes)
     Tm <- length(times)
     out <- array(0, dim = c(n, K, Tm))
     
     for (j in seq_len(K)) {
-      pj <- riskRegression::predictRisk(model$fits[[j]], 
+      pj <- riskRegression::predictRisk(fit_obj$fits[[j]], 
                                         newdata = x_new,
                                         times = times)
       out[, j, ] <- as.matrix(pj)
@@ -58,6 +58,6 @@ register_cr_model(
     supports = "CIF",
     # FGR does not need tunning or grid
     needs_tuning = FALSE,
-    default_grid = function() tibble::tibble()
+    default_grid = function() tibble::tibble(),
   )
 )

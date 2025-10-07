@@ -10,7 +10,7 @@
 
 source("~/WORK/Benchmark/R/utils.R")
 
-nested_cv <- function(df, model_key, grid = NULL, times, V = 5, J = 3, seed = 1,
+nested_cv <- function(df, model_key, grid = NULL, times, V = 5, J = 3, seed = 123,
                       metric_fn) {
   
   # control for df having the right columns
@@ -40,20 +40,35 @@ nested_cv <- function(df, model_key, grid = NULL, times, V = 5, J = 3, seed = 1,
     split_v <- outer$splits[[v]]
     train <- rsample::analysis(split_v)
     test <- rsample::assessment(split_v)
-    
+
     x_tr_full <- train[, !(names(train) %in% c("time","event")), drop = FALSE]
     x_tst     <- test[, !(names(test) %in% c("time","event")), drop = FALSE]
     
     if (!has_grid) {
       fit  <- mdl$fit(x = x_tr_full, y_time = train$time, y_event = train$event, args = list())
       pred <- mdl$predict_cif(fit, x_tst, times)
-      perf <- metric_fn(time = test$time, event = test$event, cif = pred, times = times)
-      results[[v]] <- list(best = tibble::tibble(), perf = perf)
-      # neeeds to be finished
+      
+      perf <- metric_fn(time = test$time, 
+                        event = test$event, 
+                        cif = pred, 
+                        times = times,
+                        fit_obj = fit, 
+                        x_new = x_tst)
+
+      results[[v]] <- list(fold = v, 
+                           model = model_key,
+                           times = times, 
+                           metrics = list(causes = fit_obj$causes,
+                                          brier_scores = perf$cause_scores, 
+                                          ibs_scores = perf$cause_ibs)
+                           )
+    # needs to be finished
     } else {
       # inner folds:
       inner <- stratification(time=train$time, event=train$event, folds=J)
       ## do the inner with parallelization and possibly with the grid search
     }
   }
+  # retrieve for now
+  return(results)
 }
