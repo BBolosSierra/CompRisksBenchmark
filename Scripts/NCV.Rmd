@@ -44,6 +44,7 @@ outer <- stratification(df$time, df$event, folds=5)
 print(outer)
 ```
 
+#### Testing FGR
 
 ```{r}
 library(Hmisc)
@@ -132,7 +133,7 @@ for (v in seq(5)) {
 ####nprobably the last one is the valid one.. but need to check 
 ```
 
-### Using the registry
+Using the registry
 
 Similar to this idea: https://rdrr.io/cran/mlflow/src/R/model-registry.R
 
@@ -154,7 +155,8 @@ results <- nested_cv(df = df,
           model_key = "FGR", 
           grid = NULL,
           times = times, 
-          V = 5, J = 3, 
+          outer_folds = 5, 
+          inner_folds = 3, 
           seed = 123,
           metric_fn = metric_fn
           )
@@ -164,5 +166,19 @@ results <- nested_cv(df = df,
 
 ```{r}
 results
+```
+
+
+#### Testing RSF
+
+```{r}
+mdl <- get_cr_model("RSF")
+fit <- mdl$fit(x, y_time, y_event, args=list())
+cif <- mdl$predict_cif(fit, x_new, times)
+mdl$info()
+```
+
+```{r}
+
 ```
 

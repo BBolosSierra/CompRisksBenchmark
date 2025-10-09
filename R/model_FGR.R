@@ -58,6 +58,6 @@ register_cr_model(
     supports = "CIF",
     # FGR does not need tunning or grid
     needs_tuning = FALSE,
-    default_grid = function() tibble::tibble(),
+    default_grid = function() tibble::tibble()
   )
 )

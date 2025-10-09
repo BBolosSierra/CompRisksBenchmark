@@ -10,7 +10,12 @@
 
 source("~/WORK/Benchmark/R/utils.R")
 
-nested_cv <- function(df, model_key, grid = NULL, times, V = 5, J = 3, seed = 123,
+nested_cv <- function(df, model_key, 
+                      grid = NULL, 
+                      times, 
+                      outer_folds = 5, 
+                      inner_folds = 3, 
+                      seed = 123,
                       metric_fn) {
   
   # control for df having the right columns
@@ -36,7 +41,7 @@ nested_cv <- function(df, model_key, grid = NULL, times, V = 5, J = 3, seed = 12
   outer <- stratification(df$time, df$event)
   results <- vector("list", V)
   # outer folds:
-  for (v in seq(V)) {
+  for (v in seq(outer_folds)) {
     split_v <- outer$splits[[v]]
     train <- rsample::analysis(split_v)
     test <- rsample::assessment(split_v)
@@ -56,17 +61,21 @@ nested_cv <- function(df, model_key, grid = NULL, times, V = 5, J = 3, seed = 12
                         x_new = x_tst)
 
       results[[v]] <- list(fold = v, 
-                           model = model_key,
+                           model_key = model_key,
                            times = times, 
                            metrics = list(causes = fit_obj$causes,
                                           brier_scores = perf$cause_scores, 
                                           ibs_scores = perf$cause_ibs)
                            )
-    # needs to be finished
     } else {
       # inner folds:
-      inner <- stratification(time=train$time, event=train$event, folds=J)
+      inner <- stratification(time=train$time, event=train$event, folds=inner_folds)
       ## do the inner with parallelization and possibly with the grid search
+      # randon forest
+      # reasonable values for hyper.
+      
+      
+      
     }
   }
   # retrieve for now

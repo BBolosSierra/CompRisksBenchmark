@@ -92,25 +92,29 @@ stratification <- function(time, event, folds = 5) {
   
 }
 
-metric_brier_rr_mean_fgr <- function(fgr_model, test_df, times,
-                                     cens.method = "ipcw", cens.code = 0) {
+
+
+# temporary brier for fgr but should be made to work with any model
+metric_brier_rr_mean_fgr <- function(fit_obj, test, times,
+                                     cens.method = "ipcw", 
+                                     cens.code = 0) {
   
   times <- as.numeric(times)
-
+  
   f_score <- Hist(time, event) ~ 1
   
-  K <- length(fgr_model$causes)
+  K <- length(fit_obj$causes)
   
   cause_scores <- list()
   cause_ibs    <- list()
   for (j in seq_len(K)) {
-    cause_j <- fgr_model$causes[j]
+    cause_j <- fit_obj$causes[j]
     
     sc <- tryCatch(
       riskRegression::Score(
-        object        = list(FGR = fgr_model$fits[[j]]),
+        object        = list(FGR = fit_obj$fits[[j]]),
         formula       = f_score,
-        data          = test_df,
+        data          = test,
         metrics       = c("brier"),
         cause         = cause_j,
         times         = times,
@@ -127,6 +131,28 @@ metric_brier_rr_mean_fgr <- function(fgr_model, test_df, times,
     cause_ibs[[j]]    <- ibs
     
   }
-
+  
   list(cause_scores = cause_scores, cause_ibs = cause_ibs)
 }
+
+
+## need to add more metrics
+metric_fn <- function(time, event, cif, times, fit_obj = NULL, x_new = NULL) {
+  
+  brier_rr_mean <- NA_real_
+  if (!is.null(fit_obj) && inherits(fit_obj, "cr_model_fgr") && !is.null(x_new)) {
+    test_df <- data.frame(
+      time  = as.numeric(time),
+      event = if (is.factor(event)) as.integer(as.character(event)) else as.integer(event),
+      as.data.frame(x_new),
+      check.names = FALSE
+    )
+    brier_rr_mean <- metric_brier_rr_mean_fgr(fit_obj   = fit_obj,
+                                              test      = test,
+                                              times     = times,
+                                              cens.method = "ipcw",
+                                              cens.code   = 0)
+  }
+  
+}
+
