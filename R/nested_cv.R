@@ -10,6 +10,19 @@
 
 source("~/WORK/Benchmark/R/utils.R")
 
+library(future)
+library(future.apply)
+
+Sys.setenv(
+  OMP_NUM_THREADS = "1",
+  MKL_NUM_THREADS = "1",
+  OPENBLAS_NUM_THREADS = "1",
+  NUMEXPR_NUM_THREADS = "1"
+)
+
+#plan(multisession, workers = parallel::detectCores(logical = FALSE) - 1L)
+plan(sequential)
+
 nested_cv <- function(df, model_key, 
                       grid = NULL, 
                       times, 
@@ -27,19 +40,10 @@ nested_cv <- function(df, model_key,
   meta <- mdl$info()
   
   # grid available? only for some models
-  if (is.null(grid)) grid <- meta$default_grid()
-  has_grid <- isTRUE(meta$needs_tuning) && nrow(grid) > 0
-  
-  if (has_grid) {
-    grid_list <- vector("list", nrow(grid))
-    for (i in seq_len(nrow(grid))) grid_list[[i]] <- as.list(grid[i, , drop = FALSE])
-  } else {
-    grid_list <- list(list())
-  }
-  
+  has_grid <- isTRUE(meta$needs_tuning)
   # create outer strata
-  outer <- stratification(df$time, df$event)
-  results <- vector("list", V)
+  outer <- stratification(df$time, df$event, folds = outer_folds)
+  results <- vector("list", outer_folds)
   # outer folds:
   for (v in seq(outer_folds)) {
     split_v <- outer$splits[[v]]
@@ -73,8 +77,52 @@ nested_cv <- function(df, model_key,
       ## do the inner with parallelization and possibly with the grid search
       # randon forest
       # reasonable values for hyper.
+      # grid conbinations
+      grid_df <- tidyr::expand_grid(!!!grid)
+      # as list 
+      grid_list <- lapply(seq_len(nrow(grid_df)), function(i) 
+        as.list(grid_df[i,,drop=FALSE]))
       
+      cat("Total of " , length(grid_list) , "grid combinations \n" )
       
+      cfg_scores <- sapply(seq_along(grid_list), function(gi){
+        
+        cfg <- grid_list[[gi]]
+        inner_vals <- numeric(inner_folds)
+        
+        cat("Grid combination: ", gi, "\n")
+        cat("Configuration: ", str(cfg) , "\n")
+
+        for (j in seq_len(inner_folds)){
+          cat("Inner folds: ", j, "\n")
+          
+          split_j  <- inner$splits[[j]]
+          train_in <- rsample::analysis(split_j)
+          test_in  <- rsample::assessment(split_j)
+          
+          x_tr_in <- train_in[, !(names(train_in) %in% c("time","event")), drop = FALSE]
+          x_tst_in <- test_in[, !(names(test_in) %in% c("time","event")), drop = FALSE]
+          # fit with the combination of hyper
+          fit_in <- mdl$fit(x = x_tr_in, 
+                            y_time = train_in$time, 
+                            y_event = train_in$event, 
+                            args = cfg)
+          cif_in <- mdl$predict_cif(fit_in, x_new = x_tst_in, times = times)
+          
+          # check with the ibs which is the best combination of grids...
+          perf_in <- metric_fn(time = test_in$time, 
+                               event = test_in$event, 
+                               cif = cif_in, 
+                               times = times,
+                               fit_obj = fit_in, 
+                               x_new = x_tst_in)
+          browser()
+          inner_vals[j] <- perf_in$cause_ibs
+          
+        }
+        mean(inner_vals)
+      })
+  
       
     }
   }

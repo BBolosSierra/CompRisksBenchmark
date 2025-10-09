@@ -8,6 +8,7 @@ date: "2025-09-25"
 source("../R/utils.R")
 source("../R/registry.R")
 source("../R/model_FGR.R")
+source("../R/model_RSF.R")
 source("../R/nested_cv.R")
 ```
 
@@ -44,7 +45,7 @@ outer <- stratification(df$time, df$event, folds=5)
 print(outer)
 ```
 
-#### Testing FGR
+#### Testing FGR and outer folds
 
 ```{r}
 library(Hmisc)
@@ -145,6 +146,7 @@ fit <- mdl$fit(x, y_time, y_event, args=list())
 cif <- mdl$predict_cif(fit, x_new, times)
 mdl$info()
 ```
+
 To be used in the nested 5fold CV
 
 ```{r}
@@ -169,7 +171,7 @@ results
 ```
 
 
-#### Testing RSF
+#### Testing RSF and inner folds
 
 ```{r}
 mdl <- get_cr_model("RSF")
@@ -179,6 +181,32 @@ mdl$info()
 ```
 
 ```{r}
+grid_def <- list(
+  ntree     = c(300, 600, 900),
+  nodesize  = c(5, 15),
+  splitrule = "logrankCR"
+)
+# expanded version
+grid_df <- tidyr::expand_grid(!!!grid_def)
+
+# as list
+grid_list <- lapply(seq_len(nrow(grid_df)), function(i) as.list(grid_df[i, , drop = FALSE]))
+
+head(grid_df)
+
+```
+
+```{r}
+results <- nested_cv(df = df, 
+          model_key = "RSF", 
+          grid = grid_def,
+          times = times, 
+          outer_folds = 5, 
+          inner_folds = 3, 
+          seed = 123,
+          metric_fn = metric_fn
+          )
+
 
 ```
 

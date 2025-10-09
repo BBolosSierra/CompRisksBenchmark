@@ -112,7 +112,7 @@ metric_brier_rr_mean_fgr <- function(fit_obj, test, times,
     
     sc <- tryCatch(
       riskRegression::Score(
-        object        = list(FGR = fit_obj$fits[[j]]),
+        object        = list(model = fit_obj$fits[[j]]),
         formula       = f_score,
         data          = test,
         metrics       = c("brier"),
@@ -124,8 +124,8 @@ metric_brier_rr_mean_fgr <- function(fit_obj, test, times,
       ),
       error = function(e) NULL
     )
-    br  <- sc$Brier$score[model == "FGR", Brier]
-    ibs <- sc$Brier$score[model == "FGR", IBS] 
+    br  <- sc$Brier$score[model == "model", Brier]
+    ibs <- sc$Brier$score[model == "model", IBS] 
     #browser()
     cause_scores[[j]] <- br
     cause_ibs[[j]]    <- ibs
