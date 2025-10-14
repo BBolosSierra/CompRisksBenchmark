@@ -55,6 +55,7 @@ library(survival)
 has_grid = FALSE
 #mdl <- get_cr_model("FGR")
 ## outer folds
+mdl <- get_cr_model("FGR")
 results <- vector("list", 5)
 for (v in seq(5)) {
   cat("Fold: ", v, "\n")
@@ -116,15 +117,62 @@ for (v in seq(5)) {
     cat("Calculating metrics: \n")
 
     ### calculating them directly
-    mets <- metric_fn(time = test$time,
-                      event = test$event,
-                      cif = out, 
-                      times = times,
-                      fit_obj = fit_obj,
-                      x_new = x_tst)
+    # mets <- metric_fn(time = test$time,
+    #                   event = test$event,
+    #                   cif = out, 
+    #                   times = times,
+    #                   fit_obj = fit_obj,
+    #                   x_new = x_tst)
+    
+    times <- sort(unique(as.numeric(times)))
+    
+    rr <- score_from_cifs(out = out, 
+                          test = test, 
+                          times = times, 
+                          causes = causes)
 
-    results[[v]] <- mets
-    print(mets)
+    # n  <- dim(out)[1]
+    # K  <- dim(out)[2]
+    # Tm <- dim(out)[3]
+    # 
+    # ibs_ipcw_by_cause   <- rep(NA_real_, K)
+    # brier_ipcw_by_cause <- vector("list", K)
+    # 
+    # for (k in seq_len(K)) {
+    #   
+    #   pred_mat_k <- as.matrix(out[, k, ])
+    # 
+    #   ibs_k <- IntegratedBrierScore(
+    #     prediction = pred_mat_k,
+    #     taus   = times,
+    #     time   = test$time,
+    #     status = test$event,
+    #     cause  = k,
+    #     cens.code = 0L,
+    #     Gprep = NULL,
+    #     cmprsk   = TRUE
+    #     
+    #   )
+    # 
+    #   ibs_ipcw_by_cause[k] <- ibs_k$integrated.brier.score
+    #   # store per-time Brier curve for cause k (named by times)
+    #   brier_ipcw_by_cause[[k]] <- stats::setNames(ibs_k$weighted.brier.score, as.character(times))
+    #   
+    #   names(ibs_ipcw_by_cause)   <- paste0("cause_", seq_len(K))
+    #   names(brier_ipcw_by_cause) <- paste0("cause_", seq_len(K))
+    #   
+    # }
+
+    results[[v]] <- rr
+    #cat("From riskscore: \n")
+    #print(mets)
+    
+    print(rr)
+    
+    # cat("From IBS: \n")
+    # print(ibs_ipcw_by_cause)
+    # cat("From brier ipcw: \n")
+    # print(brier_ipcw_by_cause)
   }
   results
 }

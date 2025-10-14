@@ -75,7 +75,7 @@ nested_cv <- function(df, model_key,
       # inner folds:
       inner <- stratification(time=train$time, event=train$event, folds=inner_folds)
       ## do the inner with parallelization and possibly with the grid search
-      # randon forest
+      # random forest
       # reasonable values for hyper.
       # grid conbinations
       grid_df <- tidyr::expand_grid(!!!grid)
@@ -110,20 +110,55 @@ nested_cv <- function(df, model_key,
           cif_in <- mdl$predict_cif(fit_in, x_new = x_tst_in, times = times)
           
           # check with the ibs which is the best combination of grids...
-          perf_in <- metric_fn(time = test_in$time, 
-                               event = test_in$event, 
-                               cif = cif_in, 
-                               times = times,
-                               fit_obj = fit_in, 
-                               x_new = x_tst_in)
-          browser()
+          # perf_in <- metric_fn(time = test_in$time, 
+          #                      event = test_in$event, 
+          #                      cif = cif_in, 
+          #                      times = times,
+          #                      fit_obj = fit_in, 
+          #                      x_new = x_tst_in)
+          
+          perf_in <- score_from_cifs(out = cif_in, 
+                                test = test_in, 
+                                times = times, 
+                                causes = causes)
+          #browser()
           inner_vals[j] <- perf_in$cause_ibs
           
         }
         mean(inner_vals)
       })
   
+      best_idx <- which.min(cfg_scores)
+      best_cfg <- grid_list[[best_idx]]
       
+      inner_grid_results <- cbind(grid_df, score = cfg_scores)
+      
+      # now we have to refit on the outer test with the best config
+      fit_obj  <- mdl$fit(x = x_tr_full, 
+                      y_time = train$time, 
+                      y_event = y_tr_event, 
+                      args = best_cfg) 
+      
+      pred <- mdl$predict_cif(fit, x_tst, times)
+      
+      perf <- metric_fn(time = test$time, 
+                        event = y_tst_event, 
+                        cif   = pred, 
+                        times = times,
+                        fit_obj = fit_obj, 
+                        x_new = x_tst)
+      
+      
+      results[[v]] <- list(
+        fold      = v, 
+        model_key = model_key,
+        times     = times, 
+        best_cfg  = best_cfg,
+        inner_grid = inner_grid_results[order(inner_grid_results$score), ],
+        metrics = list(causes = fit_obj$causes,
+                       brier_scores = perf$cause_scores, 
+                       ibs_scores = perf$cause_ibs)
+      )
     }
   }
   # retrieve for now
