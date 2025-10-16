@@ -93,7 +93,7 @@ stratification <- function(time, event, folds = 5) {
 }
 
 
-# generic function to calculate auc and brier
+# generic function to calculate brier
 score_from_cifs <- function(out, test, times, causes,
                             time_col = "time", status_col = "event",
                             metrics = c("brier","auc"),
@@ -399,4 +399,108 @@ IntegratedBrierScore <- function(prediction_matrix,
               average.brier.score = ibs_mean,
               weighted.brier.score = bs,
               taus = taus))
+}
+
+
+summarize_outer_results <- function(results) {
+  cfg_rows <- list()
+  ibs_rows <- list()
+  ibs_time_rows <- list()
+  
+  for (i in seq_along(results)) {
+    r <- results[[i]]
+    fold  <- r$fold
+    model <- r$model_key
+    times <- as.numeric(r$times)
+    causes <- r$metrics$causes
+    
+    # configs per cause
+    for (ci in seq_along(causes)) {
+      k <- causes[ci]
+      nm <- paste0("cause_", k)
+      
+      # config row 
+      cfg_i <- r$best_cfg[[nm]]
+      
+      cfg_df <- cbind(data.frame(fold = fold, 
+                                 model = model, 
+                                 cause = k, 
+                                 stringsAsFactors = FALSE),
+                      as.data.frame(as.list(cfg_i), stringsAsFactors = FALSE))
+      
+      cfg_rows[[length(cfg_rows) + 1]] <- cfg_df
+      
+      # IBS  where last value is the integrated brier score
+      ibs_vec <- as.numeric(r$metrics$ibs_scores[[ci]])
+      
+      ibs_rows[[length(ibs_rows) + 1]] <-
+        data.frame(fold = fold, 
+                   model = model, 
+                   cause = k,
+                   ibs = tail(ibs_vec, 1), 
+                   stringsAsFactors = FALSE)
+      
+      # IBS acrros time
+      Tm <- length(ibs_vec)
+      t_used <- if (length(times) == Tm) times else seq_len(Tm)
+      ibs_time_rows[[length(ibs_time_rows) + 1]] <-
+        data.frame(fold = fold, 
+                   model = model, 
+                   cause = k,
+                   time = t_used, 
+                   ibs = ibs_vec, 
+                   stringsAsFactors = FALSE)
+    }
+  }
+  
+  configs_per_cause  <- rbindlist(cfg_rows,  use.names = TRUE, fill = TRUE)
+  ibs_per_fold_cause <- rbindlist(ibs_rows,  use.names = TRUE, fill = TRUE)
+  ibs_per_time       <- rbindlist(ibs_time_rows, use.names = TRUE, fill = TRUE)
+  
+  if (nrow(configs_per_cause) == 0) configs_per_cause <- data.table(fold = integer(), 
+                                                                    model = character(), 
+                                                                    cause = integer())
+  if (nrow(ibs_per_fold_cause) == 0) ibs_per_fold_cause <- data.table(fold = integer(), 
+                                                                      model = character(), 
+                                                                      cause = integer(), 
+                                                                      ibs = numeric())
+  if (nrow(ibs_per_time) == 0) ibs_per_time <- data.table(fold = integer(), 
+                                                          model = character(), 
+                                                          cause = integer(), 
+                                                          time = numeric(), 
+                                                          ibs = numeric())
+  
+  # summaries across outer folds per model×cause
+  if (nrow(ibs_per_fold_cause)) {
+    key <- interaction(ibs_per_fold_cause$model, ibs_per_fold_cause$cause, drop = TRUE)
+    
+    split_list <- split(ibs_per_fold_cause$ibs, key)
+    
+    stats <- lapply(split_list, function(x) {
+      c(mean = mean(x), sd = sd(x), median = median(x),
+        q25 = as.numeric(quantile(x, 0.25, names = FALSE)),
+        q75 = as.numeric(quantile(x, 0.75, names = FALSE)))
+    })
+    
+    ibs_summary <- do.call(rbind, stats)
+    
+    # recover model and cause
+    keys  <- names(split_list)
+    parts <- read.table(text = keys, sep = ".", stringsAsFactors = FALSE,
+                        col.names = c("model","cause"))
+    ibs_summary <- cbind(parts, as.data.frame(ibs_summary, row.names = NULL))
+    ibs_summary$cause <- as.integer(ibs_summary$cause)
+    
+    # if it is empty
+  } else {
+    ibs_summary <- data.frame(model=character(), cause=integer(),
+                              mean=numeric(), sd=numeric(), median=numeric(), q25=numeric(), q75=numeric())
+  }
+  
+  list(
+    configs_per_cause  = configs_per_cause,
+    ibs_per_fold_cause = ibs_per_fold_cause,
+    ibs_per_time       = ibs_per_time,
+    ibs_summary        = ibs_summary
+  )
 }

@@ -88,8 +88,10 @@ nested_cv <- function(df, model_key,
       cfg_scores <- sapply(seq_along(grid_list), function(gi){
         
         cfg <- grid_list[[gi]]
-        inner_vals <- numeric(inner_folds)
-        
+        #inner_vals <- numeric(inner_folds)
+        #inner_vals <- matrix(NA_real_, nrow = length(causes), ncol = inner_folds)
+        inner_vals <- matrix(NA_real_, nrow = length(causes), ncol = inner_folds)
+    
         cat("Grid combination: ", gi, "\n")
         cat("Configuration: ", str(cfg) , "\n")
 
@@ -102,11 +104,15 @@ nested_cv <- function(df, model_key,
           
           x_tr_in <- train_in[, !(names(train_in) %in% c("time","event")), drop = FALSE]
           x_tst_in <- test_in[, !(names(test_in) %in% c("time","event")), drop = FALSE]
+          
+          cat("Fit Inner folds: ", j, "\n")
           # fit with the combination of hyper
           fit_in <- mdl$fit(x = x_tr_in, 
                             y_time = train_in$time, 
                             y_event = train_in$event, 
                             args = cfg)
+          cat("Predict Inner folds: ", j, "\n")
+          # predict cif
           cif_in <- mdl$predict_cif(fit_in, x_new = x_tst_in, times = times)
           
           # check with the ibs which is the best combination of grids...
@@ -117,46 +123,97 @@ nested_cv <- function(df, model_key,
           #                      fit_obj = fit_in, 
           #                      x_new = x_tst_in)
           
+          # evaluate on ibs 
           perf_in <- score_from_cifs(out = cif_in, 
                                 test = test_in, 
                                 times = times, 
                                 causes = causes)
-          #browser()
-          inner_vals[j] <- perf_in$cause_ibs
           
+          cat("Evaluate Inner folds: ", j, "\n")
+          #browser()
+          for (ci in seq_along(causes)) {
+            k <- causes[ci]
+            # save the last ibs value per cause
+            ibs_k <- perf_in$cause_ibs[[k]]
+            # save the last ibs, which is the one across all times
+            inner_vals[ci, j] <- tail(perf_in$cause_ibs[[k]], 1)
+          }
         }
-        mean(inner_vals)
+        inner_vals
       })
-  
-      best_idx <- which.min(cfg_scores)
-      best_cfg <- grid_list[[best_idx]]
+      # cfg_scores: 
+      # rows: fold numbers x causes, columns: number of grids
+      # we can average acros columns (inner folds) to get the ibs per cause and grid
+      ncause <- length(causes)
+      nfolds <- inner_folds
+      ngrids <- length(grid_list)
       
-      inner_grid_results <- cbind(grid_df, score = cfg_scores)
+      cfg_mat <- array(as.vector(cfg_scores),
+            dim = c(ncause, nfolds, ngrids),
+            dimnames = list(
+              cause = paste0("cause_", causes),
+              fold  = paste0("fold_",  seq_len(nfolds)),
+              grid  = paste0("cfg_",   seq_len(ngrids))
+            ))
       
-      # now we have to refit on the outer test with the best config
-      fit_obj  <- mdl$fit(x = x_tr_full, 
-                      y_time = train$time, 
-                      y_event = y_tr_event, 
-                      args = best_cfg) 
+      # we can average acros columns (inner folds) to get the ibs per cause and grid
+      cfg_av <- apply(cfg_mat, c(1, 3), mean, na.rm = TRUE)
+      # getting the grid with better results per cause
+      # select the min ibs -> better predictions
+      best_idx <- apply(cfg_av, 1, which.min)
+      best_cfg <- mapply(function(i) grid_list[[i]],
+                         best_idx,
+                         SIMPLIFY = FALSE)
       
-      pred <- mdl$predict_cif(fit, x_tst, times)
+      #best_cfg[["cause_1"]]   
+      #best_cfg[["cause_2"]] 
       
-      perf <- metric_fn(time = test$time, 
-                        event = y_tst_event, 
-                        cif   = pred, 
-                        times = times,
-                        fit_obj = fit_obj, 
-                        x_new = x_tst)
+      #inner_grid_results <- cbind(grid_df, score = cfg_scores)
       
+      fits_by_cause <- vector("list", ncause)
+      pred <- array(NA_real_, dim = c(nrow(x_new), ncause, length(times)))
+      # refit on the outer test with the best config 
+      # the best config may vary per cause... ?
+      for (ci in seq_along(causes)) {
+        k <- causes[ci]
+        cfg_i <- best_cfg[[paste0("cause_", k)]]
+
+        fit_i  <- mdl$fit(x = x_tr_full,
+                          y_time  = train$time,
+                          y_event = train$event,
+                          args    = cfg_i)
+        
+        fits_by_cause[[ci]] <- fit_i
+        
+        pred_i <- mdl$predict_cif(fit_i, x_new = x_tst, times = times)
+        
+        # prediction by cause
+        pred[, ci, ] <- pred_i[, ci, ]
+        
+        
+      }
+      #browser()
+      # score on the outer test
+      perf <- score_from_cifs(out    = pred,
+                              test   = test,
+                              times  = times,
+                              causes = causes)
       
+      # perf <- metric_fn(time = test$time, 
+      #                   event = y_tst_event, 
+      #                   cif   = pred, 
+      #                   times = times,
+      #                   fit_obj = fit_obj, 
+      #                   x_new = x_tst)
+      
+      # save results
       results[[v]] <- list(
         fold      = v, 
         model_key = model_key,
         times     = times, 
         best_cfg  = best_cfg,
-        inner_grid = inner_grid_results[order(inner_grid_results$score), ],
         metrics = list(causes = fit_obj$causes,
-                       brier_scores = perf$cause_scores, 
+                       #brier_scores = perf$cause_scores, 
                        ibs_scores = perf$cause_ibs)
       )
     }

@@ -12,6 +12,17 @@ source("../R/model_RSF.R")
 source("../R/nested_cv.R")
 ```
 
+```{r}
+library(Hmisc)
+library(prodlim)
+library(survival)
+
+library(purrr)
+library(tibble)
+library(data.table)
+
+```
+
 ### Generation of synthetic data
 
 ```{r}
@@ -48,9 +59,6 @@ print(outer)
 #### Testing FGR and outer folds
 
 ```{r}
-library(Hmisc)
-library(prodlim)
-library(survival)
 
 has_grid = FALSE
 #mdl <- get_cr_model("FGR")
@@ -230,7 +238,7 @@ mdl$info()
 
 ```{r}
 grid_def <- list(
-  ntree     = c(300, 600, 900),
+  ntree     = c(300, 600),
   nodesize  = c(5, 15),
   splitrule = "logrankCR"
 )
@@ -252,9 +260,38 @@ results <- nested_cv(df = df,
           outer_folds = 5, 
           inner_folds = 3, 
           seed = 123,
-          metric_fn = metric_fn
-          )
+          metric_fn = metric_fn)
 
 
 ```
 
+```{r}
+results
+
+```
+
+
+```{r}
+summ <- summarize_outer_results(results)
+
+# best configs table
+summ$configs_per_cause
+
+# scalar IBS per outer fold and cause
+summ$ibs_per_fold_cause
+
+# summary across folds 
+summ$ibs_summary
+
+# IBS curves (per time) 
+summ$ibs_per_time
+```
+
+
+Next step is to 
+
+- paralellixation
+
+- make the metric_fn vary so that you can use other metric to select the best performance.... 
+
+- look at metrics in general and write about it in the paper. 
