@@ -21,7 +21,8 @@ Sys.setenv(
 )
 
 #plan(multisession, workers = parallel::detectCores(logical = FALSE) - 1L)
-plan(sequential)
+#plan(sequential)
+plan(multisession)
 
 nested_cv <- function(df, model_key, 
                       grid = NULL, 
@@ -42,7 +43,7 @@ nested_cv <- function(df, model_key,
   # grid available? only for some models
   has_grid <- isTRUE(meta$needs_tuning)
   # create outer strata
-  outer <- stratification(df$time, df$event, folds = outer_folds)
+  outer <- stratification(df = df, df$time, df$event, folds = outer_folds)
   results <- vector("list", outer_folds)
   # outer folds:
   for (v in seq(outer_folds)) {
@@ -73,7 +74,7 @@ nested_cv <- function(df, model_key,
                            )
     } else {
       # inner folds:
-      inner <- stratification(time=train$time, event=train$event, folds=inner_folds)
+      inner <- stratification(df=train, time=train$time, event=train$event, folds=inner_folds)
       ## do the inner with parallelization and possibly with the grid search
       # random forest
       # reasonable values for hyper.
@@ -85,7 +86,8 @@ nested_cv <- function(df, model_key,
       
       cat("Total of " , length(grid_list) , "grid combinations \n" )
       
-      cfg_scores <- sapply(seq_along(grid_list), function(gi){
+      #cfg_scores <- future_lapply(seq_along(grid_list), function(gi){
+      cfg_scores <- sapply(seq_along(grid_list), function(gi){  
         
         cfg <- grid_list[[gi]]
         #inner_vals <- numeric(inner_folds)
@@ -140,7 +142,11 @@ nested_cv <- function(df, model_key,
           }
         }
         inner_vals
+      # }, 
+      # future.seed = TRUE, 
+      # future.packages = c("survival", "riskRegression", "data.table"))
       })
+      
       # cfg_scores: 
       # rows: fold numbers x causes, columns: number of grids
       # we can average acros columns (inner folds) to get the ibs per cause and grid
@@ -148,6 +154,7 @@ nested_cv <- function(df, model_key,
       nfolds <- inner_folds
       ngrids <- length(grid_list)
       
+      # with no parallelization
       cfg_mat <- array(as.vector(cfg_scores),
             dim = c(ncause, nfolds, ngrids),
             dimnames = list(
@@ -155,6 +162,15 @@ nested_cv <- function(df, model_key,
               fold  = paste0("fold_",  seq_len(nfolds)),
               grid  = paste0("cfg_",   seq_len(ngrids))
             ))
+      
+      # with parallelization cfg is a list
+      # cfg_mat <- array(unlist(cfg_scores),
+      #                  dim = c(ncause, nfolds, ngrids),
+      #                  dimnames = list(
+      #                    cause = paste0("cause_", causes),
+      #                    fold  = paste0("fold_",  seq_len(nfolds)),
+      #                    grid  = paste0("cfg_",   seq_len(ngrids))
+      #                    ))
       
       # we can average acros columns (inner folds) to get the ibs per cause and grid
       cfg_av <- apply(cfg_mat, c(1, 3), mean, na.rm = TRUE)
@@ -171,7 +187,7 @@ nested_cv <- function(df, model_key,
       #inner_grid_results <- cbind(grid_df, score = cfg_scores)
       
       fits_by_cause <- vector("list", ncause)
-      pred <- array(NA_real_, dim = c(nrow(x_new), ncause, length(times)))
+      pred <- array(NA_real_, dim = c(nrow(x_tst), ncause, length(times)))
       # refit on the outer test with the best config 
       # the best config may vary per cause... ?
       for (ci in seq_along(causes)) {

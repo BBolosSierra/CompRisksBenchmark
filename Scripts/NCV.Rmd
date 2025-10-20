@@ -10,6 +10,7 @@ source("../R/registry.R")
 source("../R/model_FGR.R")
 source("../R/model_RSF.R")
 source("../R/nested_cv.R")
+source("../R/metrics.R")
 ```
 
 ```{r}
@@ -28,7 +29,7 @@ library(data.table)
 ```{r}
 set.seed(123)
 
-df_raw <- sim_cmprks(n=1000, gammas=10)
+df_raw <- sim_cmprks(n=1000, gammas=1/10)
 
 df <- prepare_data(df_raw, time_col = Tobs, event_col = cause)
 
@@ -52,7 +53,13 @@ table(df$event)
 ```
 
 ```{r}
-outer <- stratification(df$time, df$event, folds=5)
+
+outer <- rsample::vfold_cv(df, v = 5, strata = "event")
+```
+
+
+```{r}
+outer <- stratification(df = df, time=df$time, event=df$event, folds=5)
 print(outer)
 ```
 
@@ -74,7 +81,7 @@ for (v in seq(5)) {
   # evaluation time
   times <- quantile(train$time, c(.5, .75, .9))
   cat("Times: ", times, "\n")
-    
+
   x_tr_full <- train[, !(names(train) %in% c("time","event", "status")), drop = FALSE]
   x_tst     <- test[, !(names(test) %in% c("time","event", "status")), drop = FALSE]
     
@@ -88,7 +95,6 @@ for (v in seq(5)) {
     y_event = as.integer(as.character(train$event))
     
     causes <- sort(unique(y_event[y_event != 0]))
-  
     dat <- data.frame(time = as.numeric(y_time), 
                       event = as.integer(y_event), x, check.names = FALSE)
     
@@ -267,7 +273,6 @@ results <- nested_cv(df = df,
 
 ```{r}
 results
-
 ```
 
 
