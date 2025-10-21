@@ -65,137 +65,6 @@ print(outer)
 
 #### Testing FGR and outer folds
 
-```{r}
-
-has_grid = FALSE
-#mdl <- get_cr_model("FGR")
-## outer folds
-mdl <- get_cr_model("FGR")
-results <- vector("list", 5)
-for (v in seq(5)) {
-  cat("Fold: ", v, "\n")
-  split_v <- outer$splits[[v]]
-  train <- rsample::analysis(split_v)
-  test <- rsample::assessment(split_v)
-  
-  # evaluation time
-  times <- quantile(train$time, c(.5, .75, .9))
-  cat("Times: ", times, "\n")
-
-  x_tr_full <- train[, !(names(train) %in% c("time","event", "status")), drop = FALSE]
-  x_tst     <- test[, !(names(test) %in% c("time","event", "status")), drop = FALSE]
-    
-  if (!has_grid) {
-    cat("Fitting model: ", mdl$info()$name ,"\n")
-    #fit  <- mdl$fit(x = x_tr_full, y_time = train$time, 
-    #                y_event = train$event, args = list())
-    
-    x = x_tr_full
-    y_time = train$time
-    y_event = as.integer(as.character(train$event))
-    
-    causes <- sort(unique(y_event[y_event != 0]))
-    dat <- data.frame(time = as.numeric(y_time), 
-                      event = as.integer(y_event), x, check.names = FALSE)
-    
-    ## build the formula for fit
-    covars <- setdiff(names(dat), c("time","event"))
-    f_full <- stats::reformulate(covars, response = NULL)
-    f_full <- update(f_full, prodlim::Hist(time, event) ~ .)
-    
-    
-    fits <- lapply(causes, function(k) {
-      riskRegression::FGR(f_full, 
-                          data = dat,
-                          cause = k)
-    })
-    
-    fit_obj <- structure(list(causes = causes, fits = fits),
-                         class = c("cr_model_fgr","cr_model"))
-    cat("Predicting CIFs: \n")
-    
-    x_new <- as.data.frame(test[, names(x), drop = FALSE])
-    times <- as.numeric(times)
-    n <- nrow(x_new)
-    K <- length(causes)
-    Tm <- length(times)
-    out <- array(0, dim = c(n, K, Tm))
-    
-    for (j in seq_len(K)) {
-      pj <- riskRegression::predictRisk(fit_obj$fits[[j]], 
-                                        newdata = x_new,
-                                        times = times)
-      out[, j, ] <- as.matrix(pj)
-    }
-    
-    cat("Calculating metrics: \n")
-
-    ### calculating them directly
-    # mets <- metric_fn(time = test$time,
-    #                   event = test$event,
-    #                   cif = out, 
-    #                   times = times,
-    #                   fit_obj = fit_obj,
-    #                   x_new = x_tst)
-    
-    times <- sort(unique(as.numeric(times)))
-    
-    rr <- score_from_cifs(out = out, 
-                          test = test, 
-                          times = times, 
-                          causes = causes)
-
-    # n  <- dim(out)[1]
-    # K  <- dim(out)[2]
-    # Tm <- dim(out)[3]
-    # 
-    # ibs_ipcw_by_cause   <- rep(NA_real_, K)
-    # brier_ipcw_by_cause <- vector("list", K)
-    # 
-    # for (k in seq_len(K)) {
-    #   
-    #   pred_mat_k <- as.matrix(out[, k, ])
-    # 
-    #   ibs_k <- IntegratedBrierScore(
-    #     prediction = pred_mat_k,
-    #     taus   = times,
-    #     time   = test$time,
-    #     status = test$event,
-    #     cause  = k,
-    #     cens.code = 0L,
-    #     Gprep = NULL,
-    #     cmprsk   = TRUE
-    #     
-    #   )
-    # 
-    #   ibs_ipcw_by_cause[k] <- ibs_k$integrated.brier.score
-    #   # store per-time Brier curve for cause k (named by times)
-    #   brier_ipcw_by_cause[[k]] <- stats::setNames(ibs_k$weighted.brier.score, as.character(times))
-    #   
-    #   names(ibs_ipcw_by_cause)   <- paste0("cause_", seq_len(K))
-    #   names(brier_ipcw_by_cause) <- paste0("cause_", seq_len(K))
-    #   
-    # }
-
-    results[[v]] <- rr
-    #cat("From riskscore: \n")
-    #print(mets)
-    
-    print(rr)
-    
-    # cat("From IBS: \n")
-    # print(ibs_ipcw_by_cause)
-    # cat("From brier ipcw: \n")
-    # print(brier_ipcw_by_cause)
-  }
-  results
-}
-
-
-#### look into the IBS results... I do not understand why is not a singe value across times..
-####nprobably the last one is the valid one.. but need to check 
-```
-
 Using the registry
 
 Similar to this idea: https://rdrr.io/cran/mlflow/src/R/model-registry.R
@@ -204,8 +73,6 @@ Similar to this idea: https://rdrr.io/cran/mlflow/src/R/model-registry.R
 list_models()
 
 mdl <- get_cr_model("FGR")
-fit <- mdl$fit(x, y_time, y_event, args=list())
-cif <- mdl$predict_cif(fit, x_new, times)
 mdl$info()
 ```
 
@@ -237,8 +104,6 @@ results
 
 ```{r}
 mdl <- get_cr_model("RSF")
-fit <- mdl$fit(x, y_time, y_event, args=list())
-cif <- mdl$predict_cif(fit, x_new, times)
 mdl$info()
 ```
 
@@ -317,7 +182,48 @@ test1  <- as.data.frame(arrow::read_parquet("../BenchResults/outer_1/test.parque
 
 ```
 
+```{r}
+res_fgr <- nested_cv_from_bench(
+  out_dir   = "../BenchResults",
+  model_key = "FGR",
+  grid      = NULL,
+  metric_fn = metric_fn,
+  seed      = 123
+)
 
+```
+
+```{r}
+
+grid_def <- list(
+  ntree     = c(300, 600),
+  nodesize  = c(5, 15),
+  splitrule = "logrankCR"
+)
+
+res_rsf <- nested_cv_from_bench(
+  out_dir   = "../BenchResults",
+  model_key = "RSF",
+  grid      = grid_def,
+  seed      = 123
+)
+
+```
+```{r}
+summ <- summarize_outer_results(res_rsf)
+
+# best configs table
+summ$configs_per_cause
+
+# scalar IBS per outer fold and cause
+summ$ibs_per_fold_cause
+
+# summary across folds 
+summ$ibs_summary
+
+# IBS curves (per time) 
+summ$ibs_per_time
+```
 
 ### My metrics
 

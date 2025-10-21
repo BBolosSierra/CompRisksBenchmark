@@ -58,12 +58,17 @@ nested_cv <- function(df, model_key,
       fit  <- mdl$fit(x = x_tr_full, y_time = train$time, y_event = train$event, args = list())
       pred <- mdl$predict_cif(fit, x_tst, times)
       
-      perf <- metric_fn(time = test$time, 
-                        event = test$event, 
-                        cif = pred, 
-                        times = times,
-                        fit_obj = fit, 
-                        x_new = x_tst)
+      # perf <- metric_fn(time = test$time, 
+      #                   event = test$event, 
+      #                   cif = pred, 
+      #                   times = times,
+      #                   fit_obj = fit, 
+      #                   x_new = x_tst)
+      
+      perf <- score_from_cifs(out = pred, 
+                              test = test, 
+                              times = times, 
+                              causes = causes)
 
       results[[v]] <- list(fold = v, 
                            model_key = model_key,
@@ -237,3 +242,225 @@ nested_cv <- function(df, model_key,
   # retrieve for now
   return(results)
 }
+
+
+
+#### same function but now takes pre-defined sets: 
+nested_cv_from_bench <- function(out_dir = "../BenchResults",
+                                 model_key,
+                                 grid = NULL,         
+                                 metric_fn, 
+                                 seed = 123,
+                                 verbose = TRUE) {
+  
+  # get all json info 
+  manifest_path <- file.path(out_dir, "manifest.json")
+  times_path    <- file.path(out_dir, "times.json")
+  
+  man   <- jsonlite::fromJSON(manifest_path, simplifyVector = TRUE)
+  times <- as.numeric(jsonlite::fromJSON(times_path, simplifyVector = TRUE))
+  times <- sort(unique(times))
+  
+  # get the folds
+  outer_folds <- as.integer(man$outer_folds)
+  inner_folds <- as.integer(man$inner_folds)
+  feature_cols <- man$features
+  
+  # model info just as before
+  mdl  <- get_cr_model(model_key)
+  meta <- mdl$info()
+  has_grid <- isTRUE(meta$needs_tuning)
+  
+  # expand the list to list
+  if (has_grid){
+    grid_df <- tidyr::expand_grid(!!!grid)
+    # as list 
+    grid_list <- lapply(seq_len(nrow(grid_df)), function(i) 
+      as.list(grid_df[i,,drop=FALSE]))
+  }
+  
+  if (verbose) {
+    cat("Model:", meta$name, "\n")
+    cat("Outer folds:", outer_folds, " | Inner folds:", inner_folds, "\n")
+    cat("Has tuning:", has_grid, " | #grid cfgs:", length(grid_list), "\n")
+  }
+  
+  results <- vector("list", outer_folds)
+  
+  for (v in seq_len(outer_folds)) {
+    fold_dir <- file.path(out_dir, sprintf("outer_%d", v))
+    tr_path  <- file.path(fold_dir, "train.parquet")
+    te_path  <- file.path(fold_dir, "test.parquet")
+    
+    train <- as.data.frame(arrow::read_parquet(tr_path))
+    test  <- as.data.frame(arrow::read_parquet(te_path))
+    
+    if (!("row_id" %in% names(train)) || !("row_id" %in% names(test)))
+      stop("row_id column not found in train/test for outer ", v)
+    
+    rownames(train) <- as.character(train$row_id); train$row_id <- NULL
+    rownames(test)  <- as.character(test$row_id);  test$row_id  <- NULL
+    
+    # features matrix
+    x_tr_full <- as.matrix(train[, feature_cols, drop = FALSE])
+    x_tst     <- as.matrix(test[,  feature_cols, drop = FALSE])
+    
+    set.seed(seed + v)
+    
+    if (!has_grid) {
+      fit  <- mdl$fit(x = x_tr_full, y_time = train$time, 
+                      y_event = train$event, args = list())
+      pred <- mdl$predict_cif(fit, x_tst, times)
+      
+      # perf <- metric_fn(time = test$time, 
+      #                   event = test$event, 
+      #                   cif = pred, 
+      #                   times = times,
+      #                   fit_obj = fit, 
+      #                   x_new = x_tst)
+      
+      perf <- score_from_cifs(out = pred, 
+                              test = test, 
+                              times = times, 
+                              causes = causes)
+      
+      results[[v]] <- list(fold = v, 
+                           model_key = model_key,
+                           times = times, 
+                           metrics = list(causes = fit_obj$causes,
+                                          brier_scores = perf$cause_scores, 
+                                          ibs_scores = perf$cause_ibs)
+      )
+      if (verbose) {
+        cat("[outer", v, "] done (no tuning) \n")}
+      
+      # when hyperpatameters are needed 
+    } else {
+      inner_dir <- file.path(fold_dir, "inner")
+      
+      inner_dirs <- if (dir.exists(inner_dir)) {
+        dd <- list.dirs(inner_dir, recursive = FALSE, full.names = TRUE)
+        dd[grepl("fold_[0-9]+$", basename(dd))]
+      } 
+      
+      # going through the grid configurations
+      cfg_scores <- sapply(seq_along(grid_list), function(gi){
+        cfg <- grid_list[[gi]]
+        if (verbose) {
+          cat("[outer", v, "] grid", gi, " /", length(grid_list), ":", 
+              paste(names(cfg), cfg, collapse=" "), "\n")
+        }
+        
+        inner_vals <- matrix(NA_real_, nrow = length(causes), ncol = inner_folds)
+        # going through each inner fold
+        for (j in seq_along(inner_dirs)) {
+          idx_path <- file.path(inner_dirs[j], "indices.json")
+          idx <- jsonlite::fromJSON(idx_path, simplifyVector = TRUE)
+          
+          # retrieve the indexes that are sotred in json
+          tr_ids <- as.character(idx$train_row_id)
+          va_ids <- as.character(idx$val_row_id)
+          
+          train_in <- train[tr_ids, , drop = FALSE]
+          val_in   <- train[va_ids, , drop = FALSE]
+          
+          x_tr_in <- as.matrix(train_in[, feature_cols, drop = FALSE])
+          x_va_in <- as.matrix(val_in[,   feature_cols, drop = FALSE])
+          
+          # fit with the combination of hyper
+          fit_in <- mdl$fit(x = x_tr_in, y_time = train_in$time, 
+                            y_event = train_in$event, args = cfg)
+          # predict cif
+          cif_in <- mdl$predict_cif(fit_in, x_new = x_va_in, times = times)
+          
+          # compute metric
+          perf_in <- score_from_cifs(out = cif_in, 
+                                     test = val_in, 
+                                     times = times, 
+                                     causes = causes)
+          
+          for (ci in seq_along(causes)) {
+            k <- causes[ci]
+            # save the last ibs value per cause
+            ibs_k <- perf_in$cause_ibs[[k]]
+            # save the last ibs, which is the one across all times
+            inner_vals[ci, j] <- tail(perf_in$cause_ibs[[k]], 1)
+          }
+        }
+        inner_vals 
+      })
+      
+      ncause <- length(causes)
+      nfolds <- inner_folds
+      ngrids <- length(grid_list)
+      
+      # cfg_scores: 
+      # rows: fold numbers x causes, columns: number of grids
+      # we can average acros columns (inner folds) to get the ibs per cause and grid
+      cfg_mat <- array(as.vector(cfg_scores),
+                       dim = c(ncause, nfolds, ngrids),
+                       dimnames = list(
+                         cause = paste0("cause_", causes),
+                         fold  = paste0("fold_",  seq_len(nfolds)),
+                         grid  = paste0("cfg_",   seq_len(ngrids))
+                       ))
+      
+      # we can average acros columns (inner folds) to get the ibs per cause and grid
+      cfg_av <- apply(cfg_mat, c(1, 3), mean, na.rm = TRUE)
+      # getting the grid with better results per cause
+      # select the min ibs -> better predictions
+      best_idx <- apply(cfg_av, 1, which.min)
+      best_cfg <- mapply(function(i) grid_list[[i]],
+                         best_idx,
+                         SIMPLIFY = FALSE)
+      
+      fits_by_cause <- vector("list", ncause)
+      pred <- array(NA_real_, dim = c(nrow(x_tst), ncause, length(times)))
+      
+      # refit with the outer train and predict on the outer test with the best config 
+      # the best config may vary per cause... ?
+      for (ci in seq_along(causes)) {
+        k <- causes[ci]
+        cfg_i <- best_cfg[[paste0("cause_", k)]]
+        
+        fit_i  <- mdl$fit(x = x_tr_full,
+                          y_time  = train$time,
+                          y_event = train$event,
+                          args    = cfg_i)
+        
+        fits_by_cause[[ci]] <- fit_i
+        
+        pred_i <- mdl$predict_cif(fit_i, x_new = x_tst, times = times)
+        
+        # prediction by cause
+        pred[, ci, ] <- pred_i[, ci, ]
+        
+        if (verbose) {cat("[outer", v, "] best cfg idx:", best_idx[paste0("cause_", k)], 
+                          " avg.score (across inner folds):", 
+                          sprintf("%.6f", cfg_av[paste0("cause_", k), paste0("cfg_", best_idx[paste0("cause_", k)])]), 
+                          " cause:", k, "\n")}
+        
+      }
+      #browser()
+      
+      # score on the outer test
+      perf <- score_from_cifs(out    = pred,
+                              test   = test,
+                              times  = times,
+                              causes = causes)
+      
+      # save results of the outer
+      results[[v]] <- list(
+        fold      = v, 
+        model_key = model_key,
+        times     = times, 
+        best_cfg  = best_cfg,
+        metrics = list(causes = fit_obj$causes,
+                       #brier_scores = perf$cause_scores, 
+                       ibs_scores = perf$cause_ibs))
+      
+    }
+  }
+  results
+}
+
