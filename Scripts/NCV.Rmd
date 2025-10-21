@@ -271,9 +271,6 @@ results <- nested_cv(df = df,
 
 ```
 
-```{r}
-results
-```
 
 
 ```{r}
@@ -293,10 +290,59 @@ summ$ibs_per_time
 ```
 
 
+### Pre-set splits
+
+We should be able to run NCV from a preset of outer and inner folds
+
+```{r}
+
+create_nested_splits(
+  df          = df,
+  time_col    = "Tobs",
+  event_col   = "cause",
+  id_col      = NULL,
+  out_dir     = "../BenchResults",
+  outer_folds = 5,
+  inner_folds = 3,
+  seed        = 123,
+  times       = times
+)
+```
+
+Loading as: 
+
+```{r}
+train1 <- as.data.frame(arrow::read_parquet("../BenchResults/outer_1/train.parquet"))
+test1  <- as.data.frame(arrow::read_parquet("../BenchResults/outer_1/test.parquet"))
+
+```
+
+
+
+### My metrics
+
+```{r}
+mdl <- get_cr_model("RSF")
+fit <- mdl$fit(x_tr_full, y_time, y_event, args=list())
+cif <- mdl$predict_cif(fit, x_tst, times)
+mdl$info()
+
+
+```
+
+```{r}
+library(pec)
+
+pec::cindex()
+
+```
+
+
 Next step is to 
 
 - paralellixation
 
 - make the metric_fn vary so that you can use other metric to select the best performance.... 
 
-- look at metrics in general and write about it in the paper. 
+- look at metrics in general and write about it in the paper.
+

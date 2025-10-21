@@ -1,3 +1,6 @@
+library(arrow)
+library(jsonlite)
+library(dplyr)
 
 # function that unifies datasets 
 prepare_data <- function(df, time_col, event_col) {
@@ -15,6 +18,94 @@ prepare_data <- function(df, time_col, event_col) {
   # Sort by time maybe not necesary 
   df[order(df$time), , drop = FALSE]
 }
+
+create_nested_splits <- function(df, 
+                                 time_col, 
+                                 event_col,
+                                 id_col = NULL,
+                                 out_dir = "../Bench",
+                                 outer_folds = 5, 
+                                 inner_folds = 3, 
+                                 seed = 123, 
+                                 times) {
+  
+  if (!dir.exists(out_dir)) dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+  
+  df <- prepare_data(df, time_col, event_col)
+
+  # ids migh be given or not
+  if (!is.null(id_col)) {
+    df$row_id <- df[[id_col]]
+  } else {
+    df$row_id <- seq_len(nrow(df))
+  }
+  
+  # get the features cols
+  core_cols <- c(time_col, event_col, "row_id")
+  feature_cols <- setdiff(names(df), core_cols)
+  
+  # creating a list of results for python to see
+  for_python <- list(
+    version = 1,
+    outer_folds = outer_folds,
+    inner_folds = inner_folds,
+    features = feature_cols
+  )
+  
+  jsonlite::write_json(for_python, file.path(out_dir, "manifest.json"), auto_unbox = TRUE, pretty = TRUE)
+  jsonlite::write_json(times, file.path(out_dir, "times.json"), auto_unbox = TRUE)
+  
+  set.seed(seed)
+  
+  # running the stratification on outer splits 
+  outer <- rsample::vfold_cv(df, v = outer_folds, strata = "event")
+  
+  for (v in seq_len(outer_folds)) { 
+    split_v <- outer$splits[[v]]
+    train <- rsample::analysis(split_v)
+    test <- rsample::assessment(split_v)
+    
+    # create folderfor outer folds
+    out_v_dir <- file.path(out_dir, sprintf("outer_%d", v))
+    if (!dir.exists(out_v_dir)) dir.create(out_v_dir, recursive = TRUE, showWarnings = FALSE)
+    
+    # outer train and test in parquet form
+    arrow::write_parquet(train %>% select(time, event, all_of(feature_cols), row_id),
+                  file.path(out_v_dir, "train.parquet"))
+    arrow::write_parquet(test %>% select(time, event, all_of(feature_cols), row_id),
+                  file.path(out_v_dir, "test.parquet"))
+    
+    # inner folds
+    set.seed(seed + v)
+    inner <- rsample::vfold_cv(train, v = inner_folds, strata = "event")
+    
+    # create folder for the inner:
+    inner_dir <- file.path(out_v_dir, "inner")
+    if (!dir.exists(inner_dir)) dir.create(inner_dir, showWarnings = FALSE)
+    
+    for (j in seq_len(inner_folds)){
+      split_j  <- inner$splits[[j]]
+      train_in <- rsample::analysis(split_j)
+      val_in <- rsample::assessment(split_j)
+      
+      # create folder 
+      fold_j_dir <- file.path(inner_dir, sprintf("fold_%d", j))
+      if (!dir.exists(fold_j_dir)) dir.create(fold_j_dir, showWarnings = FALSE)
+      
+      # save indexes
+      idx_payload <- list(
+        train_row_id = train_in[["row_id"]],
+        val_row_id   = val_in[["row_id"]]
+      )
+      jsonlite::write_json(idx_payload, file.path(fold_j_dir, "indices.json"), auto_unbox = TRUE)
+      
+    }
+  }
+  invisible(TRUE)
+}
+  
+  
+  
 
 ## this is like DeepHit 
 sim_cmprks <- function(n=30000, 
@@ -91,53 +182,6 @@ stratification <- function(df, time, event, folds = 5) {
   # sample
   rsample::vfold_cv(df, v = folds, strata = "event")
   
-}
-
-
-# generic function to calculate brier
-score_from_cifs <- function(out, test, times, causes,
-                            time_col = "time", status_col = "event",
-                            metrics = c("brier","auc"),
-                            summary = c("ibs","risks"),
-                            cens.method = "ipcw", cens.model = "km",
-                            se.fit = FALSE) {
-  d <- dim(out)
-  n <- d[1]
-  K <- d[2]
-  Tm <- d[3]
-
-  f <- as.formula(sprintf("Hist(%s,%s) ~ 1", time_col, status_col))
-  
-  res <- vector("list", length(causes))
-  names(res) <- paste0("cause_", causes)
-  
-  cause_scores <- list()
-  cause_ibs    <- list()
-  for (i in seq_along(causes)) {
-    k <- causes[i]
-    M <- out[, k, , drop = FALSE]
-    dim(M) <- c(n, Tm)  # n × T
-    # pass CIF matrix as a "model"
-    preds_list <- setNames(list(M), paste0("cif_cause_", k))
-    res[[i]] <- riskRegression::Score(object = preds_list,
-                      formula   = f,
-                      data      = test,
-                      metrics   = metrics,
-                      summary   = summary,
-                      times     = times,
-                      cause     = k,
-                      cens.method = cens.method,
-                      cens.model  = cens.model,
-                      se.fit    = se.fit)
-    
-    br  <- res[[i]]$Brier$score[model == paste0("cif_cause_", k), Brier]
-    ibs <- res[[i]]$Brier$score[model == paste0("cif_cause_", k), IBS] 
-    
-    cause_scores[[i]] <- br
-    cause_ibs[[i]]    <- ibs
-    #browser()
-  }
-  list(cause_scores = cause_scores, cause_ibs = cause_ibs)
 }
 
 # # temporary brier for fgr but should be made to work with any model
