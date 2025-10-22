@@ -1,6 +1,0 @@
-{
-  "version": 1,
-  "outer_folds": 5,
-  "inner_folds": 3,
-  "features": ["time", "event", "x1_1", "x1_2", "x1_3", "x1_4", "x2_1", "x2_2", "x2_3", "x2_4", "x3_1", "x3_2", "x3_3", "x3_4"]
-}
