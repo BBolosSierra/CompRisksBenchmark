@@ -166,7 +166,7 @@ create_nested_splits(
   time_col    = "Tobs",
   event_col   = "cause",
   id_col      = NULL,
-  out_dir     = "../BenchResults",
+  out_dir     = "../BenchResults/SyntheticData_1",
   outer_folds = 5,
   inner_folds = 3,
   seed        = 123,
@@ -184,7 +184,7 @@ test1  <- as.data.frame(arrow::read_parquet("../BenchResults/outer_1/test.parque
 
 ```{r}
 res_fgr <- nested_cv_from_bench(
-  out_dir   = "../BenchResults",
+  out_dir   = "../BenchResults/SyntheticData_1",
   model_key = "FGR",
   grid      = NULL,
   metric_fn = metric_fn,
@@ -202,13 +202,14 @@ grid_def <- list(
 )
 
 res_rsf <- nested_cv_from_bench(
-  out_dir   = "../BenchResults",
+  out_dir   = "../BenchResults/SyntheticData_1",
   model_key = "RSF",
   grid      = grid_def,
   seed      = 123
 )
 
 ```
+
 ```{r}
 summ <- summarize_outer_results(res_rsf)
 
@@ -224,6 +225,86 @@ summ$ibs_summary
 # IBS curves (per time) 
 summ$ibs_per_time
 ```
+
+
+
+```{r}
+outer_folds = 5
+desurv_results <- vector("list", outer_folds)
+
+for (v in seq_len(outer_folds)) {
+  fold_dir <- file.path("../BenchResults", "SyntheticData_1", "RSF", sprintf("outer_%d", v))
+  cif_path <- file.path(fold_dir, "cif.parquet")
+
+  # read
+  df_cif <- read_parquet(cif_path)
+
+  n  <- length(unique(df_cif$row_id))
+  K  <- length(unique(df_cif$cause))
+  Tm <- length(unique(df_cif$time))
+  
+  # reorder 
+  out <- array(df_cif$cif, dim = c(n, K, Tm))
+  
+  
+}
+```
+
+
+```{r}
+set.seed(1)
+m <- min(50, dim(out)[1])  
+samp <- sample(seq_len(dim(out)[1]), m)
+cause <- 1
+matplot(times, t(out[samp, cause, ]), type = "l", lty = 1,
+        xlab = "Time", ylab = "CIF", main = paste("Cause", cause))
+
+```
+
+### Collect and score DeSurv
+
+```{r}
+outer_folds = 5
+desurv_results <- vector("list", outer_folds)
+
+for (v in seq_len(outer_folds)) {
+  fold_dir <- file.path("../BenchResults", "SyntheticData_1", "DeSurv", sprintf("outer_%d", v))
+  cif_path <- file.path(fold_dir, "cif.parquet")
+  meta_path <- file.path(fold_dir, "meta.json")
+  test_path <- file.path("../BenchResults", "SyntheticData_1", sprintf("outer_%d", v), "test.parquet")
+  
+  # read
+  df_cif <- read_parquet(cif_path)
+  df_test <- read_parquet(test_path)
+  meta <- read_json(meta_path)
+  
+  n  <- dim(df_test)[1]
+  K  <- length(unique(df_cif$cause))
+  Tm <- length(unique(df_cif$time))
+  
+  # reorder 
+  df_sorted <- merge(df_test["row_id"], df_cif, by = "row_id", sort = FALSE)
+  df_sorted <- df_sorted[order(df_sorted$cause, df_sorted$time), ]
+
+  out <- array(df_sorted$cif, dim = c(n, K, Tm))
+  
+  
+}
+
+```
+
+
+```{r}
+set.seed(1)
+m <- min(50, dim(out)[1])  
+samp <- sample(seq_len(dim(out)[1]), m)
+cause <- 1
+matplot(times, t(out[samp, cause, ]), type = "l", lty = 1,
+        xlab = "Time", ylab = "CIF", main = paste("Cause", cause))
+
+```
+
+ops what a mess.... somthing went wrong...
 
 ### My metrics
 

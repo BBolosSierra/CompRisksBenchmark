@@ -233,6 +233,32 @@ stratification <- function(df, time, event, folds = 5) {
 #   list(cause_scores = cause_scores, cause_ibs = cause_ibs)
 # }
 
+
+# build path to store cifs later
+build_store_paths_r <- function(out_dir, model, fold) {
+  p <- file.path(out_dir, model, sprintf("outer_%d", fold))
+  if (!dir.exists(p)) dir.create(p, recursive = TRUE)
+  p
+}
+
+
+# save cifs in R
+save_cif_r <- function(out_dir, cif, times, row_ids, causes) {
+  n <- dim(cif)[1]
+  K <- dim(cif)[2]
+  Tm <- dim(cif)[3]
+  
+  df <- data.frame(
+    row_id = rep(row_ids, each = K * Tm),
+    cause  = rep(rep(causes, each = Tm), times = n),
+    time   = rep(times, times = n * K),
+    cif    = as.vector(cif)
+  )
+  
+  if (!dir.exists(out_dir)) dir.create(out_dir, recursive = TRUE)
+  arrow::write_parquet(df, file.path(out_dir, "cif.parquet"))
+}
+
 summarize_outer_results <- function(results) {
   cfg_rows <- list()
   ibs_rows <- list()
@@ -308,9 +334,7 @@ summarize_outer_results <- function(results) {
     split_list <- split(ibs_per_fold_cause$ibs, key)
     
     stats <- lapply(split_list, function(x) {
-      c(mean = mean(x), sd = sd(x), median = median(x),
-        q25 = as.numeric(quantile(x, 0.25, names = FALSE)),
-        q75 = as.numeric(quantile(x, 0.75, names = FALSE)))
+      c(mean = mean(x), sd = sd(x), median = median(x))
     })
     
     ibs_summary <- do.call(rbind, stats)

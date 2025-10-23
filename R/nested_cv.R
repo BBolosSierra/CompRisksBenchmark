@@ -442,6 +442,12 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
         
       }
       #browser()
+      # save cifs
+      store_dir <- build_store_paths_r(out_dir,
+                                       model = model_key, fold = v)
+      
+      save_cif_r(store_dir, cif = pred, times = times,
+                 row_ids = rownames(test), causes = fit$causes)
       
       # score on the outer test
       perf <- score_from_cifs(out    = pred,
