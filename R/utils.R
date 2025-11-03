@@ -15,7 +15,7 @@ prepare_data <- function(df, time_col, event_col) {
   df$time  <- as.numeric(df$time)
   df$event <- as.integer(df$event)
   
-  # Sort by time maybe not necesary 
+  # Sort by time maybe not necessary 
   df[order(df$time), , drop = FALSE]
 }
 
@@ -112,6 +112,7 @@ sim_cmprks <- function(n=30000,
                        p_block = 4,
                        gammas = 10, # y1 = y2 = y3 = 10
                        cens_frac = 0.5, 
+                       cap = NULL, # adding a upper limit to eta
                        seed = 123) {
   
   set.seed(seed)
@@ -130,12 +131,29 @@ sim_cmprks <- function(n=30000,
   g3_x3 <- as.numeric(x3 %*% gamma3)
   
   # quadratic effects 
-  lambda1 <- exp(g3_x3**2 + g1_x1)
-  lambda2 <- exp(g3_x3**2 + g2_x2)
+  eta1 <- (g3_x3)^2 + g1_x1
+  eta2 <- (g3_x3)^2 + g2_x2
+  
+  #might need of limits ... to avoid NA when gamma is high
+  if (!is.null(cap)) {
+    eta1 <- pmin(pmax(eta1, -cap), cap)
+    eta2 <- pmin(pmax(eta2, -cap), cap)
+  }
+  
+  # mean parameter
+  mu1 <- exp(eta1)
+  mu2 <- exp(eta2)
   
   # hitting times
-  T1 = rexp(n, rate=lambda1)
-  T2 <- rexp(n, rate = lambda2)
+  T1 <- rexp(n, rate = 1/mu1)
+  T2 <- rexp(n, rate = 1/mu2)
+  
+  # maybe some truncated exponential?
+  # u1 <- runif(n)
+  # u2 <- runif(n)
+  # T1 <- -log(1 - u1 * (1 - exp(-lambda1 * 200))) / lambda1
+  # T2 <- -log(1 - u2 * (1 - exp(-lambda2 * 200))) / lambda2
+
   si <- pmin(T1, T2)
   
   # censoring
@@ -159,19 +177,21 @@ sim_cmprks <- function(n=30000,
   tmp <- integer(sum(uncens))
   tmp[c1] <- 1L # integer assiged
   tmp[c2] <- 2L
-  if (any(tie)) tmp[tie] <- sample(c(1L, 2L), sum(tie), replace = TRUE)
+  if (any(tie)) {
+    # to break the tie
+    tmp[tie] <- sample(c(1L, 2L), sum(tie), replace = TRUE)
+  } 
   
   # final cause
   cause[uncens] <- tmp
-  status <- as.integer(cause != 0) # just death/no death
-  
+
   # out
   colnames(x1) <- sprintf("x1_%d", seq_len(p_block))
   colnames(x2) <- sprintf("x2_%d", seq_len(p_block))
   colnames(x3) <- sprintf("x3_%d", seq_len(p_block))
   
   #browser()
-  data.frame(Tobs, status, cause, x1, x2, x3)
+  data.frame(Tobs, cause, x1, x2, x3)
   
 }
 

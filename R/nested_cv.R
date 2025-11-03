@@ -45,6 +45,7 @@ nested_cv <- function(df, model_key,
   # create outer strata
   outer <- stratification(df = df, df$time, df$event, folds = outer_folds)
   results <- vector("list", outer_folds)
+  causes <- sort(unique(df$event[df$event != 0]))
   # outer folds:
   for (v in seq(outer_folds)) {
     split_v <- outer$splits[[v]]
@@ -68,12 +69,12 @@ nested_cv <- function(df, model_key,
       perf <- score_from_cifs(out = pred, 
                               test = test, 
                               times = times, 
-                              causes = causes)
+                              causes = fit$causes)
 
       results[[v]] <- list(fold = v, 
                            model_key = model_key,
                            times = times, 
-                           metrics = list(causes = fit_obj$causes,
+                           metrics = list(causes = fit$causes,
                                           brier_scores = perf$cause_scores, 
                                           ibs_scores = perf$cause_ibs)
                            )
@@ -134,7 +135,7 @@ nested_cv <- function(df, model_key,
           perf_in <- score_from_cifs(out = cif_in, 
                                 test = test_in, 
                                 times = times, 
-                                causes = causes)
+                                causes = fit_in$causes)
           
           cat("Evaluate Inner folds: ", j, "\n")
           #browser()
@@ -233,7 +234,7 @@ nested_cv <- function(df, model_key,
         model_key = model_key,
         times     = times, 
         best_cfg  = best_cfg,
-        metrics = list(causes = fit_obj$causes,
+        metrics = list(causes = causes,
                        #brier_scores = perf$cause_scores, 
                        ibs_scores = perf$cause_ibs)
       )
@@ -295,6 +296,8 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
     train <- as.data.frame(arrow::read_parquet(tr_path))
     test  <- as.data.frame(arrow::read_parquet(te_path))
     
+    causes <- sort(unique(train$event[train$event != 0]))
+    
     if (!("row_id" %in% names(train)) || !("row_id" %in% names(test)))
       stop("row_id column not found in train/test for outer ", v)
     
@@ -308,6 +311,7 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
     set.seed(seed + v)
     
     if (!has_grid) {
+      
       fit  <- mdl$fit(x = x_tr_full, y_time = train$time, 
                       y_event = train$event, args = list())
       pred <- mdl$predict_cif(fit, x_tst, times)
@@ -327,7 +331,7 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
       results[[v]] <- list(fold = v, 
                            model_key = model_key,
                            times = times, 
-                           metrics = list(causes = fit_obj$causes,
+                           metrics = list(causes = fit$causes,
                                           brier_scores = perf$cause_scores, 
                                           ibs_scores = perf$cause_ibs)
       )
@@ -447,7 +451,7 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
                                        model = model_key, fold = v)
       
       save_cif_r(store_dir, cif = pred, times = times,
-                 row_ids = rownames(test), causes = fit$causes)
+                 row_ids = rownames(test), causes = causes)
       
       # score on the outer test
       perf <- score_from_cifs(out    = pred,
@@ -461,7 +465,7 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
         model_key = model_key,
         times     = times, 
         best_cfg  = best_cfg,
-        metrics = list(causes = fit_obj$causes,
+        metrics = list(causes = causes,
                        #brier_scores = perf$cause_scores, 
                        ibs_scores = perf$cause_ibs))
       

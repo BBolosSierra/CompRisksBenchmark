@@ -27,14 +27,37 @@ library(data.table)
 ### Generation of synthetic data
 
 ```{r}
-set.seed(123)
+df_deephit <- read.csv("/Users/s2595589/WORK/DeSurv/DeSurv/synthetic_deephit_comprisk.csv")
 
-df_raw <- sim_cmprks(n=1000, gammas=1/10)
+hist(df_deephit$time, breaks = 100)
+```
+If 10, then I need to cap
+
+```{r}
+# need capping to stabilize it 
+df_raw <- sim_cmprks(n=30000, gammas=10, seed=123, cap=10)
 
 df <- prepare_data(df_raw, time_col = Tobs, event_col = cause)
 
 df <- df[, !(names(df) %in% c("status"))]
 
+hist(df$time, breaks = 100)
+```
+
+
+```{r}
+#set.seed(42)
+
+df_raw <- sim_cmprks(n=1000, gammas=0.1, seed=123, cap=NULL)
+
+df <- prepare_data(df_raw, time_col = Tobs, event_col = cause)
+
+df <- df[, !(names(df) %in% c("status"))]
+
+hist(df$time, breaks = 100)
+```
+```{r}
+table(df$event)
 ```
 
 ```{r}
@@ -80,7 +103,7 @@ To be used in the nested 5fold CV
 
 ```{r}
 # generating a grid
-times <- quantile(train$time, c(.5, .75, .9))
+times <- quantile(df$time, c(.5, .75, .9))
 
 results <- nested_cv(df = df, 
           model_key = "FGR", 
@@ -160,13 +183,13 @@ summ$ibs_per_time
 We should be able to run NCV from a preset of outer and inner folds
 
 ```{r}
-
+# to create new synthetic data
 create_nested_splits(
   df          = df,
   time_col    = "Tobs",
   event_col   = "cause",
   id_col      = NULL,
-  out_dir     = "../BenchResults/SyntheticData_1",
+  out_dir     = "../BenchResults/SyntheticData_2",
   outer_folds = 5,
   inner_folds = 3,
   seed        = 123,
@@ -177,14 +200,14 @@ create_nested_splits(
 Loading as: 
 
 ```{r}
-train1 <- as.data.frame(arrow::read_parquet("../BenchResults/outer_1/train.parquet"))
-test1  <- as.data.frame(arrow::read_parquet("../BenchResults/outer_1/test.parquet"))
+train1 <- as.data.frame(arrow::read_parquet("../BenchResults/SyntheticData_2/outer_1/train.parquet"))
+test1  <- as.data.frame(arrow::read_parquet("../BenchResults/SyntheticData_2/outer_1/test.parquet"))
 
 ```
 
 ```{r}
 res_fgr <- nested_cv_from_bench(
-  out_dir   = "../BenchResults/SyntheticData_1",
+  out_dir   = "../BenchResults/SyntheticData_2",
   model_key = "FGR",
   grid      = NULL,
   metric_fn = metric_fn,
@@ -202,7 +225,7 @@ grid_def <- list(
 )
 
 res_rsf <- nested_cv_from_bench(
-  out_dir   = "../BenchResults/SyntheticData_1",
+  out_dir   = "../BenchResults/SyntheticData_2",
   model_key = "RSF",
   grid      = grid_def,
   seed      = 123
@@ -233,7 +256,7 @@ outer_folds = 5
 desurv_results <- vector("list", outer_folds)
 
 for (v in seq_len(outer_folds)) {
-  fold_dir <- file.path("../BenchResults", "SyntheticData_1", "RSF", sprintf("outer_%d", v))
+  fold_dir <- file.path("../BenchResults", "SyntheticData_2", "RSF", sprintf("outer_%d", v))
   cif_path <- file.path(fold_dir, "cif.parquet")
 
   # read
@@ -309,18 +332,18 @@ ops what a mess.... somthing went wrong...
 ### My metrics
 
 ```{r}
-mdl <- get_cr_model("RSF")
-fit <- mdl$fit(x_tr_full, y_time, y_event, args=list())
-cif <- mdl$predict_cif(fit, x_tst, times)
-mdl$info()
+# mdl <- get_cr_model("RSF")
+# fit <- mdl$fit(x_tr_full, y_time, y_event, args=list())
+# cif <- mdl$predict_cif(fit, x_tst, times)
+# mdl$info()
 
 
 ```
 
 ```{r}
-library(pec)
-
-pec::cindex()
+# library(pec)
+# 
+# pec::cindex()
 
 ```
 
