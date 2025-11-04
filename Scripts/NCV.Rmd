@@ -249,11 +249,14 @@ summ$ibs_summary
 summ$ibs_per_time
 ```
 
+```{r}
+res_rsf
+```
 
 
 ```{r}
 outer_folds = 5
-desurv_results <- vector("list", outer_folds)
+rsf_results <- vector("list", outer_folds)
 
 for (v in seq_len(outer_folds)) {
   fold_dir <- file.path("../BenchResults", "SyntheticData_2", "RSF", sprintf("outer_%d", v))
@@ -269,65 +272,127 @@ for (v in seq_len(outer_folds)) {
   # reorder 
   out <- array(df_cif$cif, dim = c(n, K, Tm))
   
+  rsf_results[[v]] <- list(
+    cif = out,
+    times = times,
+    causes = causes,
+    n = n,
+    K = K,
+    Tm = Tm
+  )
   
+  set.seed(56)
+  cause_idx <- 1L
+  ids <- sample(seq_len(n), size = min(50, n))
+  matplot(times, t(out[ids, cause_idx, ]), type = "l", lty = 1,
+          xlab = "Time", 
+          ylab = paste("CIF (cause", causes[cause_idx], ")"),
+          main = paste("Fold", v, "- Cause", causes[cause_idx]))
 }
 ```
 
-
-```{r}
-set.seed(1)
-m <- min(50, dim(out)[1])  
-samp <- sample(seq_len(dim(out)[1]), m)
-cause <- 1
-matplot(times, t(out[samp, cause, ]), type = "l", lty = 1,
-        xlab = "Time", ylab = "CIF", main = paste("Cause", cause))
-
-```
 
 ### Collect and score DeSurv
 
+Important!! Array storage in python and R are not the same, R assumes columns-major order, and python assumes row-major order, when cifs were flattened and stored this difference becomes important. 
+
+In python the cifs are flattened in C-order and then reshaped in R 
+
+https://www.mathworks.com/help/coder/ug/what-are-column-major-and-row-major-representation-1.html
+
 ```{r}
-outer_folds = 5
+outer_folds <- 5
 desurv_results <- vector("list", outer_folds)
 
 for (v in seq_len(outer_folds)) {
-  fold_dir <- file.path("../BenchResults", "SyntheticData_1", "DeSurv", sprintf("outer_%d", v))
-  cif_path <- file.path(fold_dir, "cif.parquet")
-  meta_path <- file.path(fold_dir, "meta.json")
-  test_path <- file.path("../BenchResults", "SyntheticData_1", sprintf("outer_%d", v), "test.parquet")
-  
-  # read
-  df_cif <- read_parquet(cif_path)
+  fold_dir <- file.path("../BenchResults", "SyntheticData_2", "DeSurv", sprintf("outer_%d", v))
+  cif_path  <- file.path(fold_dir, "cif.parquet")
+  test_path <- file.path("../BenchResults", "SyntheticData_2", sprintf("outer_%d", v), "test.parquet")
+
+  df_cif  <- read_parquet(cif_path)
   df_test <- read_parquet(test_path)
-  meta <- read_json(meta_path)
-  
-  n  <- dim(df_test)[1]
-  K  <- length(unique(df_cif$cause))
-  Tm <- length(unique(df_cif$time))
-  
-  # reorder 
-  df_sorted <- merge(df_test["row_id"], df_cif, by = "row_id", sort = FALSE)
-  df_sorted <- df_sorted[order(df_sorted$cause, df_sorted$time), ]
 
-  out <- array(df_sorted$cif, dim = c(n, K, Tm))
-  
-  
+  times  <- sort(unique(df_cif$time))
+  causes <- sort(unique(df_cif$cause))
+  n  <- nrow(df_test)
+  K  <- length(causes)
+  Tm <- length(times)
+
+  df_cif <- df_cif %>%
+    mutate(row_id = factor(row_id, levels = df_test$row_id, ordered = TRUE),
+           cause  = factor(cause,  levels = causes,         ordered = TRUE)) %>%
+    arrange(row_id, cause, time)
+
+  # we need to reconstruct as in python order for correct array
+  #out <- array(df_cif$cif, dim = c(n, K, Tm))
+  out <- aperm(array(df_cif$cif, dim = c(Tm, K, n)), c(3, 2, 1))  
+
+  desurv_results[[v]] <- list(
+    cif = out,
+    times = times,
+    causes = causes,
+    n = n,
+    K = K,
+    Tm = Tm
+  )
+  set.seed(56)
+  cause_idx <- 1L
+  ids <- sample(seq_len(n), size = min(50, n))
+  matplot(times, t(out[ids, cause_idx, ]), type = "l", lty = 1,
+          xlab = "Time", ylab = paste("CIF (cause", causes[cause_idx], ")"),
+          main = paste("Fold", v, "- Cause", causes[cause_idx]))
+
 }
-
 ```
 
+## Metrics
 
 ```{r}
-set.seed(1)
-m <- min(50, dim(out)[1])  
-samp <- sample(seq_len(dim(out)[1]), m)
-cause <- 1
-matplot(times, t(out[samp, cause, ]), type = "l", lty = 1,
-        xlab = "Time", ylab = "CIF", main = paste("Cause", cause))
+v = 1
 
+fold_dir <- file.path("../BenchResults", "SyntheticData_2", "RSF", sprintf("outer_%d", v))
+cif_path  <- file.path(fold_dir, "cif.parquet")
+test_path <- file.path("../BenchResults", "SyntheticData_2", sprintf("outer_%d", v), "test.parquet")
+
+df_test <- read_parquet(test_path)
+
+rsf_eval <- score_from_cifs(
+  out     = rsf_results[[v]]$cif,
+  test    = df_test,
+  times   = rsf_results[[v]]$times,
+  causes  = rsf_results[[v]]$causes,
+  time_col = "time",
+  status_col = "event"
+)
+
+rsf_eval
 ```
 
-ops what a mess.... somthing went wrong...
+```{r}
+v = 1
+
+fold_dir <- file.path("../BenchResults", "SyntheticData_2", "DeSurv", sprintf("outer_%d", v))
+cif_path  <- file.path(fold_dir, "cif.parquet")
+test_path <- file.path("../BenchResults", "SyntheticData_2", sprintf("outer_%d", v), "test.parquet")
+
+df_test <- read_parquet(test_path)
+
+df_test <- df_test %>%
+  arrange(match(row_id, unique(df_cif$row_id)))
+
+desurv_eval <- score_from_cifs(
+  out     = desurv_results[[v]]$cif,
+  test    = df_test,
+  times   = desurv_results[[v]]$times,
+  causes  = desurv_results[[v]]$causes,
+  time_col = "time",
+  status_col = "event"
+)
+
+desurv_eval
+```
+
+suspicious
 
 ### My metrics
 
@@ -350,9 +415,19 @@ ops what a mess.... somthing went wrong...
 
 Next step is to 
 
-- paralellixation
+Metrics
 
-- make the metric_fn vary so that you can use other metric to select the best performance.... 
+- Double check AUC t calculateion from riskregression
+- Add C-index from pec 
+- Calibration. 
 
-- look at metrics in general and write about it in the paper.
+Models 
+
+- Double check the correct set up of Desurv... (time normalization, feature standarization...)
+
+Structure 
+
+- Add Plots for comparing between models, basic plots
+- 
+
 

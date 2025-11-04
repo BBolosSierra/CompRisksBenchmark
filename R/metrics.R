@@ -18,11 +18,12 @@ score_from_cifs <- function(out, test, times, causes,
   
   cause_scores <- list()
   cause_ibs    <- list()
+  cause_auc    <- list()
   for (i in seq_along(causes)) {
     k <- causes[i]
     M <- out[, k, , drop = FALSE]
     dim(M) <- c(n, Tm)  # n × T
-    # pass CIF matrix as a "model"
+
     preds_list <- setNames(list(M), paste0("cif_cause_", k))
     res[[i]] <- riskRegression::Score(object = preds_list,
                                       formula   = f,
@@ -34,15 +35,20 @@ score_from_cifs <- function(out, test, times, causes,
                                       cens.method = cens.method,
                                       cens.model  = cens.model,
                                       se.fit    = se.fit)
-    
+    # Brier the lower the better
     br  <- res[[i]]$Brier$score[model == paste0("cif_cause_", k), Brier]
     ibs <- res[[i]]$Brier$score[model == paste0("cif_cause_", k), IBS] 
+    # AUCt the higher the better
+    auc <- res[[i]]$AUC$score[model == paste0("cif_cause_", k), AUC]
     
     cause_scores[[i]] <- br
     cause_ibs[[i]]    <- ibs
+    cause_auc[[i]]    <- auc
     #browser()
   }
-  list(cause_scores = cause_scores, cause_ibs = cause_ibs)
+  list(cause_bs = cause_scores, 
+       cause_ibs = cause_ibs, 
+       cause_auc = cause_auc)
 }
 
 
