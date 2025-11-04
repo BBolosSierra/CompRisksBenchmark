@@ -41,6 +41,27 @@ def _default_search_space(xdim: int) -> List[Dict]:
         dict(lr=2e-4,  hidden_dim=128),
     ]
 
+def _standardize_fit(x: np.ndarray):
+    x = np.asarray(x, dtype=np.float32)
+    mean = x.mean(axis=0, dtype=np.float64)
+    std  = x.std(axis=0, dtype=np.float64, ddof=0)
+    std[std == 0.0] = 1.0
+    return mean.astype(np.float32), std.astype(np.float32)
+
+def _standardize_apply(x: np.ndarray, mean: np.ndarray, std: np.ndarray):
+    x = np.asarray(x, dtype=np.float32)
+    return ((x - mean) / std).astype(np.float32)
+
+def _normalize_times_fit(t: np.ndarray):
+    t = np.asarray(t, dtype=np.float32)
+    tmax = float(np.max(t))
+
+    return (t / tmax).astype(np.float32), tmax
+
+def _normalize_times_apply(times_abs: np.ndarray, tmax: float):
+    t = np.asarray(times_abs, dtype=np.float32)
+    return np.clip(t, 0.0, tmax) / tmax
+
 def _eval_val_loss(model: ODESurvMultiple, loader: DataLoader) -> float:
     model.eval()
     tot, n = 0.0, 0
@@ -79,9 +100,16 @@ def tune_and_fit_desurv(x_train: np.ndarray,
     e_train = np.asarray(e_train, dtype=np.int64)
     times = np.asarray(times, dtype=np.float32)
 
+    # standarise columns
+    #mean, scale = _standardize_fit(x_train)
+    #x_train_s   = _standardize_apply(x_train, mean, scale)
+
     # shall we normalise time? it is done in the Desurv 
-    tmax = float(np.max(t_train))
-    t_norm = t_train #/ tmax
+    #tmax = float(np.max(t_train))
+    #t_norm = t_train #/ tmax
+
+    t_norm, tmax = _normalize_times_fit(t_train)
+
     tr_loaders = []
     va_loaders = []
 
@@ -144,7 +172,9 @@ def tune_and_fit_desurv(x_train: np.ndarray,
         "xdim": xdim,
         "n_risks": K,
         "tmax": float(tmax),
-        "best_cfg": best_cfg,
+        #"scaler_mean": mean.astype(float).tolist(),
+        #"scaler_scale": scale.astype(float).tolist(),
+        "best_cfg": best_cfg
     }
     
     return handle
@@ -165,9 +195,14 @@ def predict_cif_desurv(fit_handle: Dict,
     m.load_state_dict(fit_handle["model_state"])
     m.eval()
 
-    #tmax = float(fit_handle["tmax"])
+    #mean  = np.asarray(fit_handle["scaler_mean"], dtype=np.float32)
+    #scale = np.asarray(fit_handle["scaler_scale"], dtype=np.float32)
+    #x_new_s = _standardize_apply(x_new, mean, scale)
+
+    tmax = float(fit_handle["tmax"])
     #times_norm = times / tmax
-    times_norm = times
+    #times_norm = times
+    times_norm = _normalize_times_apply(times, tmax)
 
     n, _ = x_new.shape
     T = times.shape[0]
@@ -178,7 +213,7 @@ def predict_cif_desurv(fit_handle: Dict,
         t_ = torch.tensor(np.concatenate([times_norm] * n, axis=0), dtype=torch.float32)        # [n*T]
         x_ = torch.tensor(np.repeat(x_new, repeats=times_norm.size, axis=0), dtype=torch.float32)  # [n*T, p]
 
-        preds = m.predict(x_, t_)  # cifs or surv? [n*T, K]
+        preds = m.predict(x_, t_)  # cifs [n*T, K]
         if isinstance(preds, tuple) and len(preds) == 2:
             cif_all, _ = preds
         else:
