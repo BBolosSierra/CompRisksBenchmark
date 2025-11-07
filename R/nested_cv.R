@@ -48,6 +48,7 @@ nested_cv <- function(df, model_key,
   causes <- sort(unique(df$event[df$event != 0]))
   # outer folds:
   for (v in seq(outer_folds)) {
+    cat("Fold" , v , ": \n" )
     split_v <- outer$splits[[v]]
     train <- rsample::analysis(split_v)
     test <- rsample::assessment(split_v)
@@ -249,8 +250,7 @@ nested_cv <- function(df, model_key,
 #### same function but now takes pre-defined sets: 
 nested_cv_from_bench <- function(out_dir = "../BenchResults",
                                  model_key,
-                                 grid = NULL,         
-                                 metric_fn, 
+                                 grid = NULL,
                                  seed = 123,
                                  verbose = TRUE) {
   
@@ -265,7 +265,7 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
   # get the folds
   outer_folds <- as.integer(man$outer_folds)
   inner_folds <- as.integer(man$inner_folds)
-  feature_cols <- man$features
+  feature_cols <- setdiff(man$features, "row_id")
   
   # model info just as before
   mdl  <- get_cr_model(model_key)
@@ -278,12 +278,17 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
     # as list 
     grid_list <- lapply(seq_len(nrow(grid_df)), function(i) 
       as.list(grid_df[i,,drop=FALSE]))
-  }
-  
-  if (verbose) {
-    cat("Model:", meta$name, "\n")
-    cat("Outer folds:", outer_folds, " | Inner folds:", inner_folds, "\n")
-    cat("Has tuning:", has_grid, " | #grid cfgs:", length(grid_list), "\n")
+    if (verbose) {
+      cat("Model:", meta$name, "\n")
+      cat("Outer folds:", outer_folds, " | Inner folds:", inner_folds, "\n")
+      cat("Has tuning:", has_grid, " | #grid cfgs:", length(grid_list), "\n")
+    }
+  # No tunning
+  } else {
+    if (verbose) {
+      cat("Model:", meta$name, "\n")
+      cat("Outer folds:", outer_folds, "\n")
+    }
   }
   
   results <- vector("list", outer_folds)
@@ -295,7 +300,7 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
     
     train <- as.data.frame(arrow::read_parquet(tr_path))
     test  <- as.data.frame(arrow::read_parquet(te_path))
-    
+
     causes <- sort(unique(train$event[train$event != 0]))
     
     if (!("row_id" %in% names(train)) || !("row_id" %in% names(test)))
@@ -311,7 +316,8 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
     set.seed(seed + v)
     
     if (!has_grid) {
-      
+      #browser()
+
       fit  <- mdl$fit(x = x_tr_full, y_time = train$time, 
                       y_event = train$event, args = list())
       pred <- mdl$predict_cif(fit, x_tst, times)
@@ -327,6 +333,12 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
                               test = test, 
                               times = times, 
                               causes = causes)
+      
+      store_dir <- build_store_paths_r(out_dir,
+                                       model = model_key, fold = v)
+      
+      save_cif_r(store_dir, cif = pred, times = times,
+                 row_ids = rownames(test), causes = causes)
       
       results[[v]] <- list(fold = v, 
                            model_key = model_key,
@@ -374,6 +386,7 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
           # fit with the combination of hyper
           fit_in <- mdl$fit(x = x_tr_in, y_time = train_in$time, 
                             y_event = train_in$event, args = cfg)
+          
           # predict cif
           cif_in <- mdl$predict_cif(fit_in, x_new = x_va_in, times = times)
           

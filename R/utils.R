@@ -4,9 +4,7 @@ library(dplyr)
 
 # function that unifies datasets 
 prepare_data <- function(df, time_col, event_col) {
-  time_col  <- deparse(substitute(time_col))
-  event_col <- deparse(substitute(event_col))
-  
+
   nm <- names(df)
   nm[nm == time_col]  <- "time"
   nm[nm == event_col] <- "event"
@@ -23,7 +21,7 @@ create_nested_splits <- function(df,
                                  time_col, 
                                  event_col,
                                  id_col = NULL,
-                                 out_dir = "../Bench",
+                                 out_dir = NULL,
                                  outer_folds = 5, 
                                  inner_folds = 3, 
                                  seed = 123, 
@@ -31,17 +29,19 @@ create_nested_splits <- function(df,
   
   if (!dir.exists(out_dir)) dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
   
-  df <- prepare_data(df, time_col, event_col)
 
-  # ids migh be given or not
+  df <- prepare_data(df=df, time_col=time_col, event_col=event_col)
+
+  # ids might be given or not
   if (!is.null(id_col)) {
     df$row_id <- df[[id_col]]
   } else {
     df$row_id <- seq_len(nrow(df))
+    id_col <- "row_id"
   }
   
   # get the features cols
-  core_cols <- c(time_col, event_col, "row_id")
+  core_cols <- c(time_col, event_col, id_col)
   feature_cols <- setdiff(names(df), core_cols)
   
   # creating a list of results for python to see
@@ -279,6 +279,84 @@ save_cif_r <- function(out_dir, cif, times, row_ids, causes) {
   arrow::write_parquet(df, file.path(out_dir, "cif.parquet"))
 }
 
+summarize_out_of_sample <- function(results, times) {
+  tab <- list()
+  for (i in seq_along(results)) {
+    r <- results[[i]]
+    model <- names(results)[[i]]
+    outer_folds <- length(r)
+    
+    for (v in seq_len(outer_folds)) {
+      res_fold <- r[[v]]
+      causes <- length(res_fold$cause_bs)
+      
+      for (cause in seq_len(causes)) {
+        bs <- res_fold$cause_bs[[cause]]
+        ibs <- res_fold$cause_ibs[[cause]]
+        auc <- res_fold$cause_auc[[cause]]
+
+        tab[[length(tab) + 1]] <- data.frame(
+            model = model,
+            fold = v,
+            cause = cause,
+            bs = bs,
+            ibs = ibs,
+            auc = auc, 
+            times = times
+          )
+      }
+    }
+  }
+  do.call(rbind, tab)
+} 
+
+aggregate_out_of_sample <- function(df) {
+  agg_one <- function(metric) {
+    
+    a <- aggregate(df[[metric]], by = list(model=df$model, 
+                                           cause=df$cause, 
+                                           time=df$time),
+                   FUN = function(x) c(mean = mean(x, na.rm=TRUE),
+                                       median = median(x, na.rm=TRUE),
+                                       sd = stats::sd(x, na.rm=TRUE), 
+                                       n = sum(x), 
+                                       lwr = quantile(x, 0.025, na.rm=TRUE, names = FALSE),
+                                       upr = quantile(x, 0.975, na.rm=TRUE, names = FALSE)))
+  }
+  
+  bs  <- data.frame(agg_one("bs"))
+  ibs <-  data.frame(agg_one("ibs"))
+  auc <-  data.frame(agg_one("auc"))
+  
+  list(bs = bs, ibs = ibs, auc = auc)
+}
+
+
+plot_out_of_sample <- function(agg, metrics = c("bs", "ibs", "auc"), cause = NULL) {
+
+  for (metric in metrics) {
+    
+    if (metric %in% c("bs", "ibs", "auc")) ylimit <- c(0, 1)
+
+    df <- agg[[metric]]
+    
+    # if cause no given then the cause 1 
+    if (!is.null(cause)) df <- df[df$cause == cause, , drop = FALSE]
+  
+    p <- ggplot(df, aes(x = time, y = x[, "median"], color = model, fill = model, group = model)) +
+      geom_ribbon(aes(ymin = x[, "lwr"], ymax = x[, "upr"]), alpha = 0.15, color = NA) +
+      geom_line(size = 0.9) +
+      ylim(ylimit) +
+      labs(x = "Time", y = toupper(metric), color = "Model", fill = "Model") +
+      {if (is.null(cause)) facet_wrap(~ cause, scales = "free_y") else NULL} +
+      theme_minimal(base_size = 12) +
+      theme(legend.position = "top")
+    
+    print(p)
+  }
+  
+}
+  
 summarize_outer_results <- function(results) {
   cfg_rows <- list()
   ibs_rows <- list()

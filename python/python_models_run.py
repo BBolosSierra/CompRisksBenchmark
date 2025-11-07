@@ -99,6 +99,7 @@ def save_cif(out_dir: Path, cif: np.ndarray, times: np.ndarray,
 
 def run_fold(v, man, times, data_dir: Path, out_root: Path, dataset: str, model: str, seed_base: int = 123, max_epochs: int = 300, patience: int = 20):
     feature_cols = man["features"]
+    feature_cols = [c for c in man["features"] if c not in {"row_id"}]
     #load outer
     data = load_outer_fold(data_dir, v, feature_cols)
     # build inner
@@ -112,17 +113,6 @@ def run_fold(v, man, times, data_dir: Path, out_root: Path, dataset: str, model:
     tmax_tr = float(np.max(data["t_tr"]))
     times_eval = np.asarray(times, dtype=np.float32)
     times_eval = times_eval[times_eval <= tmax_tr]
-
-    #handle = db.tune_and_fit_desurv(
-    #    x_train=data["x_tr"],
-    #    t_train=data["t_tr"],
-    #    e_train=data["e_tr"],
-    #    inner_splits=inner_splits,
-    #    times=times,
-    #    seed=seed_base + v,
-    #    max_epochs=max_epochs,
-    #    patience=patience
-    #)
 
     handle = db.tune_and_fit_desurv(
         x_train=data["x_tr"],
@@ -175,19 +165,19 @@ def run_fold(v, man, times, data_dir: Path, out_root: Path, dataset: str, model:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data_dir", type=str, default="../BenchResults/SyntheticData_2")
+    ap.add_argument("--data_dir", type=str, default="../BenchResults/METABRIC")
     ap.add_argument("--out_root", type=str, default="../BenchResults/")
     ap.add_argument("--outer_folds", type=int, default=None, help="override; else read from manifest.json")
     #ap.add_argument("--model", type=str, required=True, default = "DeSurv") 
     #ap.add_argument("--dataset", type=str, required=True, default= "SyntheticData_1") 
     ap.add_argument("--model", type=str, default = "DeSurv") 
-    ap.add_argument("--dataset", type=str, default= "SyntheticData_2")
+    ap.add_argument("--dataset", type=str, default= "METABRIC")
     ap.add_argument("--seed", type=int, default=123)
     ap.add_argument("--max_epochs", type=int, default=300)
     ap.add_argument("--patience", type=int, default=20)
     args = ap.parse_args()
 
-    training = False
+    training = True
 
     # get the paths
     out_root = Path(args.out_root)

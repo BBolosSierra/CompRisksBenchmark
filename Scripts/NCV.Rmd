@@ -21,16 +21,344 @@ library(survival)
 library(purrr)
 library(tibble)
 library(data.table)
+library(ggplot2)
+```
+
+
+### METABRIC
+
+
+```{r}
+mb <- read.csv("../Datasets/METABRIC.csv")
+
+hist(mb$OS_MONTHS, breaks=100)
+```
+
+
+```{r}
+tmax = max(mb$OS_MONTHS)
+tmin = min(mb$OS_MONTHS)
+# generate sequence
+times <- seq(tmin, tmax, 15)
+# removing the last time to avoid issues when evaluating in particular folds
+times <- times[seq_len(length(times)-6)]
+
+length(times)
+```
+
+Create splits
+
+```{r}
+create_nested_splits(
+  df          = mb,
+  time_col    = "OS_MONTHS",
+  event_col   = "VITAL_STATUS",
+  id_col      = "patientId",
+  out_dir     = "../BenchResults/METABRIC",
+  outer_folds = 5,
+  inner_folds = 3,
+  seed        = 123,
+  times       = times
+)
+```
+
+```{r}
+train1 <- as.data.frame(arrow::read_parquet("../BenchResults/METABRIC/outer_1/train.parquet"))
+test1  <- as.data.frame(arrow::read_parquet("../BenchResults/METABRIC/outer_1/test.parquet"))
+```
+
+Run the Fine and grey model 
+
+```{r}
+mdl <- get_cr_model("FGR")
+
+mdl$info()
+```
+
+```{r}
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/METABRIC",
+  model_key = "FGR",
+  grid      = NULL,
+  seed      = 123
+)
+```
+
+
+Run RSF
+
+```{r}
+mdl <- get_cr_model("RSF")
+mdl$info()
+```
+
+```{r}
+grid_list <- list(
+  ntree     = c(300, 600),
+  nodesize  = c(5, 15),
+  splitrule = "logrankCR"
+)
+```
+
+```{r}
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/METABRIC",
+  model_key = "RSF",
+  grid      = grid_list,
+  seed      = 123
+)
+```
+
+```{r}
+data_root <- "../BenchResults"
+dataset   <- "METABRIC"
+
+models <- list("FGR", "RSF")
+outer_folds = 5
+
+res <- list()
+for (model in models) {
+  fold_dir <- file.path(data_root, dataset, model)
+  
+  res[[model]] <- vector("list", outer_folds)
+  
+  for (v in seq_len(outer_folds)) {
+    cif_path <- file.path(fold_dir, sprintf("outer_%d", v),
+                          "cif.parquet")
+    test_path <- file.path(data_root, dataset, 
+                         sprintf("outer_%d", v), "test.parquet")
+    
+    df_cif <- read_parquet(cif_path)
+    df_test <- read_parquet(test_path)
+  
+    # align row ids 
+    #df_test <- df_test %>% 
+      #arrange(match(row_id, unique(df_cif$row_id)))
+
+    # arrange the df 
+    times  <- sort(unique(df_cif$time))
+    causes <- sort(unique(df_cif$cause))
+    n  <- nrow(df_test)
+    K  <- length(causes)
+    Tm <- length(times)
+    
+    df_cif <- df_cif %>%
+      mutate(row_id = factor(row_id, levels=df_test$row_id, ordered = TRUE), 
+             cause = factor(cause, levels = causes, ordered = TRUE)) %>%
+      arrange(row_id, cause, time)
+    
+    # python models need rearrange of array
+    if (model == "DeSurv"){
+      # python
+      out <- aperm(array(df_cif$cif,  dim = c(Tm, K, n)), c(3, 2, 1))
+    } else {
+      # R
+      out <- array(df_cif$cif, dim = c(n, K, Tm))
+    }
+    
+    res[[model]][[v]] <- score_from_cifs(
+      out      = out,
+      test     = df_test, 
+      times    = times, 
+      causes   = causes, 
+      time_col = "time", 
+      status_col = "event", 
+      metrics = c("brier","auc"),
+      summary = c("ibs"),
+      cens.method = "ipcw", 
+      cens.model = "km"
+    )
+  }
+}
 
 ```
+
+```{r}
+tab <- summarize_out_of_sample(res, times)
+
+agg <- aggregate_out_of_sample(tab)
+
+plot_out_of_sample(agg, metrics = c("bs", "ibs", "auc"), cause = 1)
+```
+
+
+### Synthetic data from DeepHit
+
+```{r}
+df_deephit <- read.csv("../Datasets/synthetic_deephit_comprisk.csv")
+
+hist(df_deephit$time, breaks = 100)
+
+```
+
+
+```{r}
+df <- df_deephit
+
+df <- df[, !(names(df) %in% c("true_time", "true_label"))]
+
+df
+```
+
+Interesting testing times
+
+```{r}
+tmax = max(df$time)
+tmin = min(df$time)
+# generate sequence
+times <- seq(tmin, tmax, 10)
+# removing the last time to avoid issues when evaluating in particular folds
+times <- times[-length(times)]
+
+length(times)
+```
+
+```{r}
+# to create new synthetic data
+create_nested_splits(
+  df          = df,
+  time_col    = "time",
+  event_col   = "label",
+  id_col      = NULL,
+  out_dir     = "../BenchResults/SyntheticData_DeepHit",
+  outer_folds = 5,
+  inner_folds = 3,
+  seed        = 123,
+  times       = times
+)
+```
+
+
+run fine and grey:
+
+```{r}
+mdl <- get_cr_model("FGR")
+
+mdl$info()
+```
+
+
+```{r}
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/SyntheticData_DeepHit",
+  model_key = "FGR",
+  grid      = NULL,
+  seed      = 123
+)
+```
+
+Run RSF
+
+```{r}
+mdl <- get_cr_model("RSF")
+mdl$info()
+```
+
+```{r}
+grid_list <- list(
+  ntree     = c(300, 600),
+  nodesize  = c(5, 15),
+  splitrule = "logrankCR"
+)
+# expanded version
+grid_df <- tidyr::expand_grid(!!!grid_list)
+
+# as list
+#grid_list <- lapply(seq_len(nrow(grid_df)), function(i) as.list(grid_df[i, , drop = FALSE]))
+
+head(grid_df)
+
+```
+
+```{r}
+
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/SyntheticData_DeepHit",
+  model_key = "RSF",
+  grid      = grid_list,
+  seed      = 123
+)
+```
+
+
+```{r}
+data_root <- "../BenchResults"
+dataset   <- "SyntheticData_DeepHit"
+
+models <- list("FGR", "DeSurv")
+outer_folds = 5
+
+res <- list()
+for (model in models) {
+  fold_dir <- file.path(data_root, dataset, model)
+  
+  res[[model]] <- vector("list", outer_folds)
+  
+  for (v in seq_len(outer_folds)) {
+    cif_path <- file.path(fold_dir, sprintf("outer_%d", v),
+                          "cif.parquet")
+    test_path <- file.path(data_root, dataset, 
+                         sprintf("outer_%d", v), "test.parquet")
+    
+    df_cif <- read_parquet(cif_path)
+    df_test <- read_parquet(test_path)
+  
+    # align row ids 
+    #df_test <- df_test %>% 
+      #arrange(match(row_id, unique(df_cif$row_id)))
+
+    # arrange the df 
+    times  <- sort(unique(df_cif$time))
+    causes <- sort(unique(df_cif$cause))
+    n  <- nrow(df_test)
+    K  <- length(causes)
+    Tm <- length(times)
+    
+    df_cif <- df_cif %>%
+      mutate(row_id = factor(row_id, levels=df_test$row_id, ordered = TRUE), 
+             cause = factor(cause, levels = causes, ordered = TRUE)) %>%
+      arrange(row_id, cause, time)
+    
+    # python models need rearrange of array
+    if (model == "DeSurv"){
+      # python
+      out <- aperm(array(df_cif$cif,  dim = c(Tm, K, n)), c(3, 2, 1))
+    } else {
+      # R
+      out <- array(df_cif$cif, dim = c(n, K, Tm))
+    }
+    
+    res[[model]][[v]] <- score_from_cifs(
+      out      = out,
+      test     = df_test, 
+      times    = times, 
+      causes   = causes, 
+      time_col = "time", 
+      status_col = "event", 
+      metrics = c("brier","auc"),
+      summary = c("ibs"),
+      cens.method = "ipcw", 
+      cens.model = "km"
+    )
+  }
+}
+
+```
+
+```{r}
+tab <- summarize_out_of_sample(res, times)
+
+agg <- aggregate_out_of_sample(tab)
+
+plot_out_of_sample(agg, metrics = c("bs", "ibs", "auc"), cause = 1)
+```
+
+
+
+
 
 ### Generation of synthetic data
 
-```{r}
-df_deephit <- read.csv("/Users/s2595589/WORK/DeSurv/DeSurv/synthetic_deephit_comprisk.csv")
-
-hist(df_deephit$time, breaks = 100)
-```
 If 10, then I need to cap
 
 ```{r}
@@ -320,7 +648,7 @@ for (v in seq_len(outer_folds)) {
 
   df_cif <- df_cif %>%
     mutate(row_id = factor(row_id, levels = df_test$row_id, ordered = TRUE),
-           cause  = factor(cause,  levels = causes,         ordered = TRUE)) %>%
+           cause  = factor(cause,  levels = causes, ordered = TRUE)) %>%
     arrange(row_id, cause, time)
 
   # we need to reconstruct as in python order for correct array
@@ -380,6 +708,7 @@ df_test <- read_parquet(test_path)
 df_test <- df_test %>%
   arrange(match(row_id, unique(df_cif$row_id)))
 
+
 desurv_eval <- score_from_cifs(
   out     = desurv_results[[v]]$cif,
   test    = df_test,
@@ -393,6 +722,80 @@ desurv_eval
 ```
 
 suspicious
+
+
+### Comparison of models
+
+```{r}
+data_root <- "../BenchResults"
+dataset   <- "SyntheticData_2"
+
+models <- list("RSF", "DeSurv")
+
+res <- list()
+for (model in models) {
+  fold_dir <- file.path(data_root, dataset, model)
+  res[[model]] <- vector("list", outer_folds)
+  
+  for (v in seq_len(outer_folds)) {
+    cif_path <- file.path(fold_dir, sprintf("outer_%d", v),
+                          "cif.parquet")
+    test_path <- file.path(data_root, dataset, 
+                         sprintf("outer_%d", v), "test.parquet")
+    
+    df_cif <- read_parquet(cif_path)
+    df_test <- read_parquet(test_path)
+  
+    # align row ids 
+    #df_test <- df_test %>% 
+      #arrange(match(row_id, unique(df_cif$row_id)))
+
+    # arrange the df 
+    times  <- sort(unique(df_cif$time))
+    causes <- sort(unique(df_cif$cause))
+    n  <- nrow(df_test)
+    K  <- length(causes)
+    Tm <- length(times)
+    
+    df_cif <- df_cif %>%
+      mutate(row_id = factor(row_id, levels=df_test$row_id, ordered = TRUE), 
+             cause = factor(cause, levels = causes, ordered = TRUE)) %>%
+      arrange(row_id, cause, time)
+    
+    # python models need rearrange of array
+    if (model == "DeSurv"){
+      # python
+      out <- aperm(array(df_cif$cif,  dim = c(Tm, K, n)), c(3, 2, 1))
+    } else {
+      # R
+      out <- array(df_cif$cif, dim = c(n, K, Tm))
+    }
+    
+    res[[model]][[v]] <- score_from_cifs(
+      out      = out,
+      test     = df_test, 
+      times    = times, 
+      causes   = causes, 
+      time_col = "time", 
+      status_col = "event", 
+      metrics = c("brier","auc"),
+      summary = c("ibs"),
+      cens.method = "ipcw", 
+      cens.model = "km"
+    )
+  }
+}
+
+```
+
+
+```{r}
+tab <- summarize_out_of_sample(res, times)
+
+agg <- aggregate_out_of_sample(tab)
+
+plot_out_of_sample(agg, metrics = c("bs", "ibs", "auc"), cause = 1)
+```
 
 ### My metrics
 
