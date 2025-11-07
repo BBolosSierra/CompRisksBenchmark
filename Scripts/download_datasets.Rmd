@@ -10,66 +10,121 @@ Competing risks benchmark project.
 
 
 ```{r}
-library(stringr)
 library(cBioPortalData)
+library(cbioportalR)
 library(ggplot2)
 library(readr)
 library(dplyr)
+library(stringr)
+library(tidyr)
+library(gtsummary)
 ```
 
 ### 1) METABRIC
 
 We can download METABRIC directly from CBioPortal:
 
+
 ```{r}
-# Load bioportal object 
 cbio <- cBioPortal()
-# Get the right study
-studies <- getStudies(cbio)
-study <- studies[grep("METABRIC", studies$name),]
-print(study)$name
+# clinical data
+clinical_data <- clinicalData(api = cbio, studyId = "brca_metabric")
+# Get the ids for its use to get molecular profiles
+sampleId <- clinical_data$sampleId
 
-print(study$studyId)
-# Get Clinical Data
-mb_clinical_data <- clinicalData(api = cbio, studyId = study$studyId)
+# Find molecular profiles for METABRIC
+profiles <- molecularProfiles(api = cbio, studyId = "brca_metabric")
 
-study_id = study$studyId
+# Define genes of interest
+genes_of_interest <- c("4288", "1956", "2064", "5241")
 
-# Check for relevant columns
-colnames_lower <- tolower(colnames(mb_clinical_data))
+# Get gene expression data for these genes
+expression_data <- molecularData(api = cbio, 
+                                 molecularProfileId = "brca_metabric_mrna", 
+                                 entrezGeneIds = genes_of_interest, 
+                                 sampleIds = sampleId)
 
-keywords <- c("vital", "cause", "progression")
 
-#Loop through all column names
-for (colname in colnames(mb_clinical_data)) {
-  if (any(grepl(paste(keywords, collapse = "|"), tolower(colname)))) {
-    cat("Column:", colname, "\n")
-    print(table(mb_clinical_data[[colname]], useNA="ifany"))
-    cat("\n")
-  }
-}
 
-head(mb_clinical_data)
+df <- expression_data$brca_metabric_mrna %>%
+  pivot_wider(id_cols = patientId,
+              names_from = entrezGeneId,
+              values_from = value)
+
+# Switch to hugo symbol 
+entrez_hugo <- list( "4288" = "MKI67", 
+                     "1956" = "EGFR", 
+                     "2064" = "ERBB2", 
+                     "5241" = "PGR")
+# Rename with right names
+df <- df %>% 
+  rename_with( ~ unlist(entrez_hugo[.]), .cols = names(entrez_hugo))
+
+# Select clinical variables of interest
+clinical_of_interest <- c("patientId","HORMONE_THERAPY", "RADIO_THERAPY", 
+                         "CHEMOTHERAPY", "ER_IHC", "AGE_AT_DIAGNOSIS", 
+                         "OS_MONTHS", "VITAL_STATUS")
+# Subset
+subset_clinical <- clinical_data[, colnames(clinical_data) %in% clinical_of_interest]
+
+# Merge
+df_merged <- merge(df, subset_clinical, by = "patientId")
+# Some of them are empty 
+df_merged[df_merged == ""] <- NA
+# Get only complete cases.
+mb <- df_merged[complete.cases(df_merged),]
+# Making sure there is no nan
+#colSums(is.na(mb2))
+```
+
+
+```{r}
+table(mb$VITAL_STATUS)
+```
+
+
+```{r}
+## recode to categorical 0/1
+cols_to_recode <- c("HORMONE_THERAPY", "RADIO_THERAPY", "CHEMOTHERAPY", "ER_IHC", "VITAL_STATUS")
+# Recode
+mb[cols_to_recode] <- lapply(mb[cols_to_recode], function(col) {
+ ifelse(col %in% c("YES", "Positve", "Died of Disease"), 1L,
+    ifelse(col %in% c("NO", "Negative", "Living"), 0L,
+      ifelse(col %in% c("Died of Other Causes"), 2L, NA_integer_)
+    )
+  )
+})
+
+# Recode as factor
+mb[cols_to_recode] <- lapply(mb[cols_to_recode], as.factor)
+# Covert to numeric
+mb$AGE_AT_DIAGNOSIS <- as.numeric(mb$AGE_AT_DIAGNOSIS)
+mb$OS_MONTHS <- as.numeric(mb$OS_MONTHS)
+# Select interesting genes
+genes_of_interest <- c("MKI67", "EGFR", "PGR", "ERBB2")
+mb[genes_of_interest] <- lapply(mb[genes_of_interest], as.numeric)
+
+# Create the table
+summary_table <- mb[, c(2:12)] %>% 
+tbl_summary(
+  by = VITAL_STATUS,
+  statistic = list(all_continuous() ~ "{mean} ({sd})",
+                   all_categorical() ~ "{n} ({p}%)"
+))
+
+# Covert into latex
+latex_code <- summary_table %>%
+  as_kable(format = "latex", booktabs = TRUE, caption = "Summary Table by Outcome", label = "tab:summary")
 
 ```
 
 ```{r}
-status_pct <- as.data.frame(table(mb_clinical_data$VITAL_STATUS, useNA="ifany"))
-colnames(status_pct) <- c("status", "count")
-status_pct$percent <- status_pct$count * 100 / nrow(mb_clinical_data)
+summary_table
+```
 
-custom_colors <- c("Living" = "green", "Died of Disease" = "red", "Died of Other Causes" = "orange")
+```{r}
+write_csv(mb, "../Datasets/METABRIC.csv")
 
-# Create plot
-ggplot(status_pct, aes(x = "", y = percent, fill = status)) +
-  geom_bar(stat = "identity", width = 1) +
-  coord_polar("y") +
-  labs(title = paste0("Status Distribution in MB n=", nrow(mb_clinical_data)), y = "", x = "") +
-  geom_text(aes(label = paste0(round(percent, 1), "%")), 
-            position = position_stack(vjust = 0.5), color = "black") +
-  scale_fill_manual(values = custom_colors) +
-  theme_void() +
-  theme(legend.title = element_blank())
 ```
 
 
