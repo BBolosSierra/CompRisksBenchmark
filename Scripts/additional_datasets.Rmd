@@ -5,6 +5,9 @@ date: "2025-08-07"
 ---
 
 
+
+
+
 ## Additional sources of datasets:
 
 ```{r}
@@ -157,6 +160,72 @@ We need to take a decision about how to deal with dataset covariates, and prepro
 
 
 ### 2) CBioPortal 
+
+
+
+
+### Problems with the api
+
+
+The API is not working as in the past. I have created an issue in their github. The problem is that the api does not fetch as many datasets as before with "getStudies()". 
+
+```{r}
+# Load bioportal object
+cbio <- cBioPortal()
+# Get the right study
+studies <- getStudies(cbio)
+study <- studies[grep("METABRIC", studies$name),]
+print(study)$name
+
+print(study$studyId)
+# Get Clinical Data
+mb_clinical_data <- clinicalData(api = cbio, studyId = study$studyId)
+
+study_id = study$studyId
+
+# Check for relevant columns
+colnames_lower <- tolower(colnames(mb_clinical_data))
+
+keywords <- c("vital", "cause", "progression")
+
+#Loop through all column names
+for (colname in colnames(mb_clinical_data)) {
+  if (any(grepl(paste(keywords, collapse = "|"), tolower(colname)))) {
+    cat("Column:", colname, "\n")
+    print(table(mb_clinical_data[[colname]], useNA="ifany"))
+    cat("\n")
+  }
+}
+
+head(mb_clinical_data)
+
+```
+
+```{r}
+all_studies <- available_studies()
+study <- all_studies[grep("METABRIC", all_studies$name),]
+
+```
+
+
+However, I found an alternative.
+
+```{r}
+resp <- cbio$getAllStudiesUsingGET()
+parsedResponse <- httr::content(resp)
+
+```
+
+
+
+## Needs modification after API not working as expected anymore
+
+
+
+
+
+
+
 
 How many studies do we have in CBioPortal?
 
@@ -519,14 +588,6 @@ process_recurrence_dfs[["blca_plasmacytoid_mskcc_2016"]]
 ```{r}
 process_recurrence_dfs[["histiocytosis_cobi_msk_2019"]]
 ```
-
-
-
-
-
-
-
-
 
 
 ```{r}

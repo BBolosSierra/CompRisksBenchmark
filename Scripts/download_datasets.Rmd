@@ -124,7 +124,6 @@ summary_table
 
 ```{r}
 write_csv(mb, "../Datasets/METABRIC.csv")
-
 ```
 
 
