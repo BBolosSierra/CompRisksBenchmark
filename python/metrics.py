@@ -2,6 +2,12 @@
 '''
 This is a copy paste from DeepHit. The reason is because we want to use their 
 c-index Antolini version for competing risks.
+
+- It requires train data to model the censoring distribution (that censoring distribution is after used to 
+adjust for censoring with the G)
+- It is like a naive version of Wolbers 2014 without the B. 
+- It does actually not involve any cause inside of the formula, it directly uses the CIF cause of interest. 
+
 '''
 
 '''
