@@ -1,8 +1,181 @@
+### our own implementation for calibration
+# so we have multiple method options:
+CalibrationPlot <- function(model_name, 
+                            predictions, # any model CIF or S predictions
+                            data, 
+                            time, 
+                            status, 
+                            tau, 
+                            cause=1, 
+                            cens.code=0,
+                            predictions.type = c("CIF", "survival"), # only ready for cmprsk
+                            method = c("quantiles", "pseudovalues", "subdistribution"),
+                            #kernel.smoothing = TRUE,
+                            bandwidth = NULL,
+                            quantiles=10,
+                            n.knots = 5,
+                            graph = TRUE) {
+  
+  if (missing(predictions.type) || is.null(predictions.type)) { stop("Error. Enter the type of predictions 'CIF' or 'survival'")}
+  if (predictions.type == "survival") {predictions = 1-predictions}
+  #browser()
+  # 1) Pseudovalue method
+  if (method == "pseudovalues"){
+    # 1.1 Calculate pseudovalues with prodlim
+    margForm <- prodlim::Hist(time, status,
+                              cens.code=cens.code)~1
+    margFit  <- prodlim::prodlim(margForm,data=data)
+    
+    pseudo   <- prodlim::jackknife(margFit,
+                                   cause=cause,
+                                   times=tau)
+    
+    # Alternatively with pseudoci
+    #cause_col <-  paste0("cause", cause)
+    #pseudo <- pseudo::pseudoci(time, status, tmax=tau)$pseudo[[cause_col]]
+    
+    # 1.2 Nearest neighbors kernel smoothing with prodlim
+    #predictions<- round(p,2)
+    predictions <- na.omit(predictions)
+    bw <- bandwidth
+    if (is.null(bandwidth)) {
+      bw <- prodlim::neighborhood(predictions, bandwidth)$bandwidth
+    }
+    nbh <- prodlim::meanNeighbors(x=predictions,y=pseudo,bandwidth=bw)
+    plotFrame <- data.frame(pred=nbh$uniqueX,obs=nbh$averageY)
+    # Next step: Alternative for neareast neighbours ?
+    
+    # 2) Quantiles method  
+  } else if (method == "quantiles") {
+    # Create the 10 levels of intervals for predicted risk
+    pcut <- cut(predictions,quantiles,include.lowest=TRUE)
+    # Calculate the mean per each of the 10 levels
+    Pred=tapply(predictions,pcut,mean)
+    # Levels as dataset
+    newdata=data.frame(pcut=levels(pcut))
+    # Fit prodlim. Discrete predictor variable: pcut 
+    qfit <- prodlim::prodlim(formula = prodlim::Hist(time,
+                                                     status,
+                                                     cens.code) ~ pcut, data = data)
+    
+    # Observed risk 
+    obs = stats::predict(qfit, newdata = data.frame(pcut=levels(pcut)), 
+                         cause=cause,
+                         mode="matrix",
+                         times=tau,
+                         type="cuminc") ### what if survival?
+    
+    # Dataframe with both observed and predicted
+    plotFrame=data.frame(pred=tapply(predictions,pcut,mean),
+                         obs=obs)
+    
+    # 3) Subdistribution hazard method
+  } else if (method == "subdistribution"){
+    # Complementary log-log
+    cll_pred        <- log(-log(1 - predictions))
+    # Splines
+    basis           <- splines::ns(cll_pred, df = n.knots + 1)
+    colnames(basis) <- paste0("basisf_", colnames(basis))
+    cols            <- colnames(basis)
+    basis           <- cbind.data.frame(basis, time)
+    basis$status    <- status  
+    # Calibrate 
+    calib_fgr <- riskRegression::FGR(formula = reformulate(response = "prodlim::Hist(time, status)", termlabels = cols),
+                                     cause = cause,
+                                     data = basis)
+    plotFrame=data.frame(pred=predictions,
+                         obs=predict(calib_fgr, times = tau, newdata = basis))
+  } else {
+    stop("Error. Enter a method to calculate the approximation to observed values. The options are 'pseudovalues', 'quantiles' or 'subdistribution'.")
+  }
+  
+  # Plot and Fit a LOESS smooth curve to the pseudo-values vs predicted CIFs
+  if (graph == TRUE) {
+    graph <- ggplot(plotFrame, aes(x = pred, y = obs)) +
+      geom_smooth(method = "loess", color = "blue") +
+      geom_point(alpha = 0.5) +  # Add points for each individual
+      geom_abline(slope = 1, intercept = 0, linetype = "dashed", color = "red") +  # Ideal calibration line
+      labs(
+        x = "Predicted",
+        y = paste0("Observed (", method, ")"),
+        title =  paste0(model_name, " Calibration plot for ", predictions.type, " with ", method, " at time ", round(tau, 1)),
+      ) +
+      theme_minimal()
+    
+    return(list(graph=graph, values=plotFrame))
+    
+  } else {
+    return(values = plotFrame)
+  }
+}
+
+
+# SurvMetrics function to calculate the C-index CR
+# Follows Wolbers notation, but fails to account 
+# for varying time of evaluation
+# it is also very slow
+CindexCR <- function(time, status, predicted, Cause_int = 1) {
+  if (any(is.na(time))) {
+    stop("The input vector cannot have NA")
+  }
+  if (any(is.na(status))) {
+    stop("The input vector cannot have NA")
+  }
+  if (any(!(status %in% c(0, 1, 2)))) {
+    stop("The status must be 0 or 1 or 2")
+  }
+  if (any(is.na(predicted))) {
+    stop("The input vector cannot have NA")
+  }
+  if (!(Cause_int %in% status)) {
+    stop("Invalid input of Cause_int")
+  }
+  if (min(time) <= 0) {
+    stop("Survival time must be positive")
+  }
+  
+  Time_survival <- time
+  Censoring <- ifelse(status == 0, 0, 1)
+  Cause <- ifelse(status == 2, 2, 1)
+  Prediction <- -log(predicted)
+  ### why? so the tau (time of evaluation) is always set to max time.
+  Time <- max(Time_survival) + 1
+  
+  n <- length(Prediction)
+  A <- matrix(0, nrow = n, ncol = n)
+  B <- matrix(0, nrow = n, ncol = n)
+  Q <- matrix(0, nrow = n, ncol = n)
+  N_t <- matrix(0, nrow = n, ncol = n)
+  Num_mat <- matrix(0, nrow = n, ncol = n)
+  Den_mat <- matrix(0, nrow = n, ncol = n)
+  Num <- 0
+  Den <- 0
+  for (i in 1:n) {
+    A[i, which(Time_survival[i] < Time_survival)] <- 1
+    B[i, intersect(intersect(which((
+      Time_survival[i] >= Time_survival
+    )), which(Cause != Cause_int)), which(Censoring == 1))] <- 1
+    Q[i, which(Prediction[i] > Prediction)] <- 1
+  }
+  for (i in 1:n) {
+    ## if Time is always set to max(Time_Survival)... this is always true
+    if (Time_survival[i] <= Time && ## redundant
+        Cause[i] == Cause_int && Censoring[i] == 1) {
+      N_t[i, ] <- 1
+    }
+  }
+  Num_mat <- (A + B) * Q * N_t
+  Den_mat <- (A + B) * N_t
+  Num <- sum(Num_mat)
+  Den <- sum(Den_mat)
+  # only modification I want to know evaluation times tau
+  return(list(cindex=Num / Den, time_ev = Time))
+}
 
 # generic function to calculate brier
 score_from_cifs <- function(out, test, times, causes,
                             time_col = "time", status_col = "event",
-                            metrics = c("brier","auc"),
+                            metrics = c("brier","auc", "cindex_tau"),
                             summary = c("ibs","risks"),
                             cens.method = "ipcw", cens.model = "km",
                             se.fit = FALSE) {
@@ -19,12 +192,16 @@ score_from_cifs <- function(out, test, times, causes,
   cause_scores <- list()
   cause_ibs    <- list()
   cause_auc    <- list()
+  cause_cindex_pec  <- list()
+  cause_cindex_survM  <- list()
+  
   for (i in seq_along(causes)) {
     k <- causes[i]
     M <- out[, k, , drop = FALSE]
     dim(M) <- c(n, Tm)  # n × T
-
-    preds_list <- setNames(list(M), paste0("cif_cause_", k))
+    k_name <- paste0("cif_cause_", k)
+    
+    preds_list <- setNames(list(M), k_name)
     res[[i]] <- riskRegression::Score(object = preds_list,
                                       formula   = f,
                                       data      = test,
@@ -36,37 +213,61 @@ score_from_cifs <- function(out, test, times, causes,
                                       cens.model  = cens.model,
                                       se.fit    = se.fit)
     # Brier the lower the better
-    br  <- res[[i]]$Brier$score[model == paste0("cif_cause_", k), Brier]
-    ibs <- res[[i]]$Brier$score[model == paste0("cif_cause_", k), IBS] 
+    br  <- res[[i]]$Brier$score[model == k_name, Brier]
+    ibs <- res[[i]]$Brier$score[model == k_name, IBS] 
     # AUCt the higher the better
-    auc <- res[[i]]$AUC$score[model == paste0("cif_cause_", k), AUC]
+    auc <- res[[i]]$AUC$score[model == k_name, AUC]
     
     cause_scores[[i]] <- br
     cause_ibs[[i]]    <- ibs
     cause_auc[[i]]    <- auc
-    #browser()
+    
+    ## pec
+    # https://github.com/cran/pec/blob/a3c0ab0f918aa6bf3e8b4025f58a8cb191a02787/src/cindex.c#L4
+    cidx_pec <- pec::cindex(
+      object     = preds_list,
+      formula    = f,
+      data       = test,
+      eval.times = times,
+      pred.times = times,
+      cause      = k,
+      cens.model = "marginal",
+      splitMethod = "noPlan", 
+      verbose = FALSE
+      
+    )
+    cause_cindex_pec[[i]] <- cidx_pec$AppCindex[[k_name]]
+
+    ## survmetrics
+    ## it does only take a 1d vector of time, event and pred. 
+    ## evaluation is always done at max time by design. 
+    ## if we want a C-index at each time point, we actually 
+    ## need to do that outside of the function
+    cif_mat <- preds_list[[k_name]]
+    
+    cidx_survM <- lapply(seq_len(ncol(cif_mat)), function(j) {
+      predicted <- cif_mat[, j]
+  
+      CindexCR(
+        time      = test$time,
+        status    = test$event,
+        predicted = 1-predicted, ## needs 1-predicted...
+        Cause_int = k
+      )
+    })
+    
+    cidx_by_time <- sapply(cidx_survM, `[[`, "cindex")
+    eval_time <- sapply(cidx_survM, `[[`, "time_ev")
+  
+    cause_cindex_survM[[i]] <- list(cidx_by_time, eval_time)
   }
+  
   list(cause_bs = cause_scores, 
        cause_ibs = cause_ibs, 
-       cause_auc = cause_auc)
+       cause_auc = cause_auc, 
+       cause_cindex_pec = cause_cindex_pec, 
+       cause_cindex_survM = cause_cindex_survM)
 }
-
-
-## need to add more metrics
-metric_fn <- function(time, event, cif, times, fit_obj = NULL, x_new = NULL) {
-  
-  brier_rr_mean <- metric_brier_rr_mean_fgr(fit_obj   = fit_obj,
-                                            time      = time,
-                                            event     = event,
-                                            x_new     = x_new,
-                                            times     = times,
-                                            cens.method = "ipcw",
-                                            cens.code   = 0)
-  
-  
-  
-}
-
 
 
 ## Calculate the censoring probabilities

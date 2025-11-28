@@ -4,7 +4,20 @@ output: html_document
 date: "2025-09-25"
 ---
 
+
 ```{r}
+library(Hmisc)
+library(prodlim)
+library(survival)
+library(purrr)
+library(tibble)
+library(data.table)
+library(ggplot2)
+library(pseudo)
+```
+
+```{r}
+
 source("../R/utils.R")
 source("../R/registry.R")
 source("../R/model_FGR.R")
@@ -13,20 +26,7 @@ source("../R/nested_cv.R")
 source("../R/metrics.R")
 ```
 
-```{r}
-library(Hmisc)
-library(prodlim)
-library(survival)
-
-library(purrr)
-library(tibble)
-library(data.table)
-library(ggplot2)
-```
-
-
 ### METABRIC
-
 
 ```{r}
 mb <- read.csv("../Datasets/METABRIC.csv")
@@ -110,13 +110,45 @@ nested_cv_from_bench(
 ```
 
 ```{r}
+# double check that we have indeed the same patients
 data_root <- "../BenchResults"
 dataset   <- "METABRIC"
 
-models <- list("FGR", "RSF")
+fold_dir <- file.path(data_root, dataset, "RSF")
+cif_path <- file.path(fold_dir, "outer_1",
+                          "cif.parquet")
+df_test <- read_parquet(cif_path)
+rsf_1 <- df_test$row_id
+
+
+fold_dir <- file.path(data_root, dataset, "DeSurv")
+cif_path <- file.path(fold_dir, "outer_1",
+                          "cif.parquet")
+df_test <- read_parquet(cif_path)
+desurv_1 <- df_test$row_id
+
+fold_dir <- file.path(data_root, dataset, "FGR")
+cif_path <- file.path(fold_dir, "outer_1",
+                          "cif.parquet")
+df_test <- read_parquet(cif_path)
+fgr_1 <- df_test$row_id
+
+identical(desurv_1, rsf_1)
+identical(fgr_1, rsf_1)
+```
+
+
+```{r}
+data_root <- "../BenchResults"
+dataset   <- "METABRIC"
+
+models <- list("FGR", "RSF", "DeSurv")
 outer_folds = 5
 
 res <- list()
+all_cifs <- list()
+all_test <- list()
+
 for (model in models) {
   fold_dir <- file.path(data_root, dataset, model)
   
@@ -130,7 +162,6 @@ for (model in models) {
     
     df_cif <- read_parquet(cif_path)
     df_test <- read_parquet(test_path)
-  
     # align row ids 
     #df_test <- df_test %>% 
       #arrange(match(row_id, unique(df_cif$row_id)))
@@ -142,20 +173,55 @@ for (model in models) {
     K  <- length(causes)
     Tm <- length(times)
     
-    df_cif <- df_cif %>%
-      mutate(row_id = factor(row_id, levels=df_test$row_id, ordered = TRUE), 
-             cause = factor(cause, levels = causes, ordered = TRUE)) %>%
-      arrange(row_id, cause, time)
+    if (!("row_id" %in% names(df_cif))) {
+      stopifnot(n * K * Tm == nrow(df_cif))
+      df_cif$row_id <- rep(df_test$row_id, each = Tm * K)
+    }
+    
+    # df_cif <- df_cif %>%
+    #   mutate(row_id = factor(row_id, levels=df_test$row_id, 
+    #                          ordered = TRUE), 
+    #          cause = factor(cause, levels = causes, 
+    #                         ordered = TRUE)) %>%
+    #   arrange(row_id, cause, time)
     
     # python models need rearrange of array
     if (model == "DeSurv"){
       # python
-      out <- aperm(array(df_cif$cif,  dim = c(Tm, K, n)), c(3, 2, 1))
+      #out <- aperm(array(df_cif$cif,  dim = c(Tm, K, n)), c(3, 2, 1))
+      ord <- order(match(df_cif$row_id, df_test$row_id), 
+                 df_cif$time, df_cif$cause)
+    
+      df_cif <- df_cif[ord, , drop = FALSE]
+      stopifnot(length(df_cif$cif) == n * K * Tm)
+      out <- aperm(array(df_cif$cif, dim = c(K, Tm, n)), c(3, 1, 2))
+      
+      #browser()
+      #out <- aperm(array(df_cif$cif, dim = c(K, Tm, n)), c(3, 1, 2))  # -> (n, K, T)
+      set.seed(56)
+      cause_idx <- 1L
+      ids <- sample(seq_len(n), size = min(50, n))
+      matplot(times, t(out[ids, cause_idx, ]), type = "l", lty = 1,
+              xlab = "Time", 
+              ylab = paste("CIF (cause", causes[cause_idx], ")"),
+              main = paste("Fold", v, "- Cause", causes[cause_idx],
+                           "- Model", model))
     } else {
       # R
       out <- array(df_cif$cif, dim = c(n, K, Tm))
+      
+      set.seed(56)
+      cause_idx <- 1L
+      ids <- sample(seq_len(n), size = min(50, n))
+      matplot(times, t(out[ids, cause_idx, ]), type = "l", lty = 1,
+              xlab = "Time", 
+              ylab = paste("CIF (cause", causes[cause_idx], ")"),
+              main = paste("Fold", v, "- Cause", causes[cause_idx],
+                           "- Model", model))
+      
     }
     
+    ### evaluation of outer_folds
     res[[model]][[v]] <- score_from_cifs(
       out      = out,
       test     = df_test, 
@@ -168,7 +234,41 @@ for (model in models) {
       cens.method = "ipcw", 
       cens.model = "km"
     )
+    
+    all_cifs[[model]][[v]] <- out
+    all_test[[v]] <- df_test
   }
+  #browser()
+  
+  all_cifs[[model]] <- abind::abind(all_cifs[[model]], 
+                                    along = 1)
+  all_test_folds <- do.call(rbind, all_test)
+  ## calibration across all outer folds at once, 
+  ## we could potentially do a calibration plot per fold, 
+  ## but might be better a global calibration plot
+  cause1 <- all_cifs[[model]][ , 1, ]
+  cause2 <- all_cifs[[model]][ , 2, ]
+  
+  horizon_idx <- 5
+  horizon <- times[horizon_idx]
+  
+  plotFrame <- CalibrationPlot(model_name = model,
+                               predictions = cause1[, horizon_idx],
+                               data = all_test_folds, 
+                               time = all_test_folds$time, 
+                               status = all_test_folds$event, 
+                               tau = horizon, 
+                               cause=1, 
+                               cens.code=0,
+                               predictions.type = "CIF", 
+                               #method = "pseudovalues",
+                               method = "subdistribution",
+                               bandwidth = NULL,
+                               quantiles=10,
+                               n.knots = 5,
+                               graph = TRUE)
+  print(plotFrame$graph)
+
 }
 
 ```
@@ -178,7 +278,42 @@ tab <- summarize_out_of_sample(res, times)
 
 agg <- aggregate_out_of_sample(tab)
 
-plot_out_of_sample(agg, metrics = c("bs", "ibs", "auc"), cause = 1)
+plot_out_of_sample(agg, metrics = c("bs", "ibs", "auc", "cidx_pec", "cidx_survM"),
+                   cause = 1, plot_tau = TRUE)
+```
+
+
+```{r}
+times
+```
+
+
+add C-index pec  
+
+
+```{r}
+library(jsonlite)
+
+data_root <- "../BenchResults"
+dataset   <- "METABRIC"
+model     <- "DeSurv"
+
+for (i in seq_len(outer_folds)) {
+  
+  fold = paste0("outer_", i)
+  dir_1 <- file.path(data_root, dataset, model, fold)
+  
+  f <- file.path(dir_1, "selection.json")
+  txt <- readLines(f, warn = FALSE)
+  txt <- gsub("\\bNaN\\b", "null", txt)
+  j <- fromJSON(paste(txt, collapse = "\n"))
+  
+  cat("Best config in outer: ", i, "\n")
+  print(j$best_cfg)
+
+}
+
+
 ```
 
 

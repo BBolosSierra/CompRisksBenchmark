@@ -204,56 +204,6 @@ stratification <- function(df, time, event, folds = 5) {
   
 }
 
-# # temporary brier for fgr but should be made to work with any model
-# metric_brier_rr_mean_fgr <- function(fit_obj, time, event, x_new, times,
-#                                      cens.method = "ipcw", 
-#                                      cens.code = 0) {
-#   
-#   times <- as.numeric(times)
-#   
-#   test <- data.frame(
-#     time  = as.numeric(time),
-#     event = if (is.factor(event)) as.integer(as.character(event)) else as.integer(event),
-#     as.data.frame(x_new),
-#     check.names = FALSE
-#   )
-#   
-#   f_score <- Hist(time, event) ~ 1
-#   
-#   K <- length(fit_obj$causes)
-#   
-#   cause_scores <- list()
-#   cause_ibs    <- list()
-#   for (j in seq_len(K)) {
-#     cause_j <- fit_obj$causes[j]
-#     
-#     sc <-  tryCatch(
-#       riskRegression::Score(
-#         object        = list(model = fit_obj$fits[[j]]),
-#         formula       = f_score,
-#         data          = test,
-#         metrics       = c("brier"),
-#         cause         = cause_j,
-#         times         = times,
-#         cens.method   = cens.method,
-#         cens.code     = cens.code,
-#         cens.model    = "km",
-#         summary       = "ibs"
-#         ),
-#       error = function(e) NULL
-#     )
-#     br  <- sc$Brier$score[model == "model", Brier]
-#     ibs <- sc$Brier$score[model == "model", IBS] 
-# 
-#     cause_scores[[j]] <- br
-#     cause_ibs[[j]]    <- ibs
-#     
-#   }
-#   
-#   list(cause_scores = cause_scores, cause_ibs = cause_ibs)
-# }
-
-
 # build path to store cifs later
 build_store_paths_r <- function(out_dir, model, fold) {
   p <- file.path(out_dir, model, sprintf("outer_%d", fold))
@@ -281,6 +231,7 @@ save_cif_r <- function(out_dir, cif, times, row_ids, causes) {
 
 summarize_out_of_sample <- function(results, times) {
   tab <- list()
+
   for (i in seq_along(results)) {
     r <- results[[i]]
     model <- names(results)[[i]]
@@ -294,14 +245,19 @@ summarize_out_of_sample <- function(results, times) {
         bs <- res_fold$cause_bs[[cause]]
         ibs <- res_fold$cause_ibs[[cause]]
         auc <- res_fold$cause_auc[[cause]]
-
+        cidx_pec <- res_fold$cause_cindex_pec[[cause]]
+        cidx_survM <- res_fold$cause_cindex_survM[[cause]]
+        
         tab[[length(tab) + 1]] <- data.frame(
             model = model,
             fold = v,
             cause = cause,
             bs = bs,
             ibs = ibs,
-            auc = auc, 
+            auc = auc,
+            cidx_pec = cidx_pec,
+            cidx_survM = cidx_survM[[1]], ## survmetrics Cindex
+            survM_eval = cidx_survM[[2]], ## survmetrics internally computed tau
             times = times
           )
       }
@@ -327,34 +283,79 @@ aggregate_out_of_sample <- function(df) {
   bs  <- data.frame(agg_one("bs"))
   ibs <-  data.frame(agg_one("ibs"))
   auc <-  data.frame(agg_one("auc"))
+  cidx_pec <-  data.frame(agg_one("cidx_pec"))
+  cidx_survM <-  data.frame(agg_one("cidx_survM"))
+  survM_eval <-  data.frame(agg_one("survM_eval"))
   
-  list(bs = bs, ibs = ibs, auc = auc)
+  list(bs = bs, ibs = ibs, auc = auc, cidx_pec=cidx_pec, cidx_survM = cidx_survM, survM_eval = survM_eval)
 }
 
 
-plot_out_of_sample <- function(agg, metrics = c("bs", "ibs", "auc"), cause = NULL) {
+plot_out_of_sample <- function(agg, metrics = c("bs", "ibs", "auc", "cidx_pec", "cidx_survM"), 
+                               cause = NULL, plot_tau = TRUE) {
 
   for (metric in metrics) {
     
-    if (metric %in% c("bs", "ibs", "auc")) ylimit <- c(0, 1)
+    if (metric %in% c("bs", "auc", "cidx_pec", "cidx_survM")) ylimit <- c(0, 1)
 
     df <- agg[[metric]]
-    
     # if cause no given then the cause 1 
     if (!is.null(cause)) df <- df[df$cause == cause, , drop = FALSE]
-  
-    p <- ggplot(df, aes(x = time, y = x[, "median"], color = model, fill = model, group = model)) +
-      geom_ribbon(aes(ymin = x[, "lwr"], ymax = x[, "upr"]), alpha = 0.15, color = NA) +
-      geom_line(size = 0.9) +
+    
+    tau <- NULL
+    if (metric == "cidx_survM") {
+      if (!is.null(agg$survM_eval)) {
+        tau_df <- agg$survM_eval
+        # these are the taus in survMetrics
+        # tau is by design selected as the max survival times
+        # which varies a little by each fold (but the same per model)
+        # so we can get the median of taus and mean...
+        tau_min <- min(tau_df$x[, "lwr"], na.rm = TRUE)
+        tau_max <- max(tau_df$x[, "upr"], na.rm = TRUE)
+        tau_med <- unique(tau_df$x[, "median"], na.rm = TRUE)
+        tau_mu  <- unique(tau_df$x[, "mean"], na.rm = TRUE)}
+        
+    } else if (metric %in% c("bs","auc","cidx_pec")) {
+      tau <- df$time
+    } 
+
+    p <- ggplot(df, aes(x = time, y = x[, "median"], group = model)) +
+      geom_ribbon(aes(ymin = x[, "lwr"], ymax = x[, "upr"], fill = model),
+                  alpha = 0.15, color = NA) +
+      geom_line(aes(color = model), size = 0.9) +
       ylim(ylimit) +
-      labs(x = "Time", y = toupper(metric), color = "Model", fill = "Model") +
-      {if (is.null(cause)) facet_wrap(~ cause, scales = "free_y") else NULL} +
+      labs(x = "Time", y = toupper(metric),
+           color = "Model", fill = "Model") +
+      { if (is.null(cause)) facet_wrap(~ cause, scales = "free_y") else NULL } +
       theme_minimal(base_size = 12) +
       theme(legend.position = "top")
     
+    ## tau adding
+    if (plot_tau && metric == "cidx_survM" && !is.null(tau_min) && !is.null(tau_max)) {
+      p <- p + 
+        geom_rect(aes(xmin = tau_min, xmax = tau_max,
+                      ymin = -Inf, ymax = Inf),
+                  inherit.aes = FALSE,
+                  fill = "grey90", alpha = 0.05)
+    }
+    if (plot_tau && metric == "cidx_survM" && !is.null(tau_med) && !is.null(tau_mu)) {
+      p <- p +
+        geom_vline(aes(xintercept = tau_med, linetype = "Median τ"), 
+                   color = "grey7")
+      p <- p +
+        geom_vline(aes(xintercept = tau_mu, linetype = "Mean τ"), 
+                   color = "grey7")
+      p <- p +
+        labs(linetype = NULL) 
+    }
+    
+    if (plot_tau && metric %in% c("bs","auc","cidx_pec") && !is.null(tau)) {
+      p <- p +
+        geom_vline(xintercept = tau, linetype = "dashed", color = "grey70")
+    }
+    
     print(p)
   }
-  
 }
   
 summarize_outer_results <- function(results) {
