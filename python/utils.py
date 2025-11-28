@@ -7,6 +7,7 @@ from matplotlib.ticker import MultipleLocator
 
 # deephit implementations
 from metrics import c_index, weighted_c_index, CensoringProb
+from metrics import concordance_td_pycox
 
 #def cif_df_to_array(df_cif, df_test, model, time_col="time", cause_col="cause", rowid_col="row_id"):
 #    return out, times, causes
@@ -41,7 +42,9 @@ def score_from_cifs_weighted(
     T_test_full = test_df[time_col].to_numpy(dtype=float)
     status_test = test_df[status_col].to_numpy()
 
-    ctd_res = {}
+    Y_test_ctd = (status_test == cause_of_interest).astype(int)
+    
+    c_deephit = {}
     brier_res = {} if compute_brier else None
 
     for t in eval_times:
@@ -58,8 +61,7 @@ def score_from_cifs_weighted(
         # it missing the "B" that accounts for competing risks
         # the only reason for calling it competing risks here is that 
         # the cif is for cause 1 (and not another cause)...
-        Y_test_ctd = (status_test == cause_of_interest).astype(int)
-        ctd_val = weighted_c_index(
+        c_val = weighted_c_index(
             T_train=T_train,
             Y_train=Y_train,
             Prediction=pred,
@@ -67,11 +69,28 @@ def score_from_cifs_weighted(
             Y_test=Y_test_ctd,
             Time=t,
         )
-        ctd_res[float(t)] = ctd_val
+        c_deephit[float(t)] = c_val
 
-    out_dict = {"ctd": ctd_res}
-    if compute_brier:
-        out_dict["brier"] = brier_res
+    ## Antolini's from pycox
+    cif_cause = out[:, cause_idx, :].T
+    cif_cause = np.ascontiguousarray(cif_cause, dtype=float)
+
+    # index of closest prediction time <= T_i
+    cif_idx = np.searchsorted(times, T_test_full, side="right") - 1
+    cif_idx = np.clip(cif_idx, 0, len(times) - 1).astype(np.int64)
+
+    ctd_antolini = concordance_td_pycox(
+        durations=T_test_full.astype(float),
+        events=Y_test_ctd.astype(np.int32),
+        cif=cif_cause,
+        cif_idx=cif_idx
+    )
+
+    out_dict = {
+        "c_deephit": c_deephit, # horizon-wise weighted_c_index
+        "ctd_antolini": ctd_antolini  # single Antolini-style Ctd for this cause
+    }
+
     return out_dict
 
 def run_all_models(
@@ -143,7 +162,7 @@ def run_all_models(
 
                 cause_idx = list(causes).index(cause_label)
 
-                # ids in terms of *row index* (0..n-1), like R's sample(seq_len(n))
+                # ids 
                 ids = rng.choice(np.arange(n), size=min(50, n), replace=False)
 
                 plt.figure(figsize=(7, 5))
@@ -183,28 +202,49 @@ def summarize_out_of_sample(results, cause=1):
 
     for model, folds in results.items():
         for fold_idx, res_fold in enumerate(folds, start=1):
-            # C(t)-index weighted
-            for t, val in res_fold.get("ctd", {}).items():
+            for t, val in res_fold.get("c_deephit", {}).items():
                 rows.append({
                     "model": model,
                     "fold": fold_idx,
                     "cause": cause,
                     "time": float(t),
-                    "cidx": val,
+                    "metric": "c_deephit",
+                    "value": val,
+                })
+
+            ### Pycox Antolini does not evaluate at different times. 
+            if "ctd_antolini" in res_fold:
+                rows.append({
+                    "model": model,
+                    "fold": fold_idx,
+                    "cause": cause,
+                    "time": np.nan,
+                    "metric": "ctd_antolini",
+                    "value": float(res_fold["ctd_antolini"]),
                 })
 
     df = pd.DataFrame(rows)
 
-    df = (df.groupby(["model", "fold", "cause", "time"], as_index=False)
-              .agg({"cidx": "first"}))
+    df = df.groupby(
+        ["model", "fold", "cause", "time", "metric"],
+        as_index=False, 
+        dropna=False,
+    ).agg({"value": "first"})
+
     return df
 
 ### equivalent to R function 
 def aggregate_out_of_sample(df, metric):
 
-    d = df.dropna(subset=[metric])
+    d = df[df["metric"] == metric].copy()
+    # only time for c_deephit
+    use_time = ("time" in d.columns) and d["time"].notna().any()
+    
+    group_keys = ["model", "cause"]
+    if use_time:
+        group_keys.append("time")
 
-    grouped = d.groupby(["model", "cause", "time"])[metric]
+    grouped = d.groupby(group_keys)["value"]
 
     summary = grouped.agg(
         mean="mean",
@@ -224,7 +264,7 @@ def aggregate_out_of_sample(df, metric):
 ### equivalent to R function 
 def aggregate_all_metrics(df):
     out = {}
-    for metric in ["cidx", "brier"]:
+    for metric in ["c_deephit", "ctd_antolini"]:
         if metric in df.columns:
             out[metric] = aggregate_out_of_sample(df, metric)
     return out
@@ -237,19 +277,52 @@ def plot_out_of_sample(agg, metric="cidx", cause=None):
 
     models = df["model"].unique()
 
+    color_map = {
+        "DeSurv":"#F8766D",
+        "FGR":"#00BA38",
+        "RSF":"#619CFF"
+    }
+
+    use_time = ("time" in df.columns) and df["time"].notna().any()
+
     fig, ax = plt.subplots()
+    
+    if use_time:
+        for m in models:
+            df_m = df[df["model"] == m].sort_values("time")
+            color = color_map.get(m, None)
+            ax.plot(df_m["time"], df_m["median"], label=m, color=color)
+            ax.fill_between(df_m["time"], df_m["lwr"], df_m["upr"],
+                            alpha=0.15, color=color)
 
-    for m in models:
-        df_m = df[df["model"] == m].sort_values("time")
-        ax.plot(df_m["time"], df_m["median"], label=m)
-        ax.fill_between(df_m["time"], df_m["lwr"], df_m["upr"], alpha=0.15)
+        ax.set_xlabel("Time")
+        ax.xaxis.set_major_locator(MultipleLocator(50))
 
-    ax.set_xlabel("Time")
+    else:
+        x = np.arange(len(models))
+        for i, m in enumerate(models):
+            df_m = df[df["model"] == m]
+            row = df_m.iloc[0]
+            y = row["median"]
+            yerr = [[y - row["lwr"]], [row["upr"] - y]]
+            color = color_map.get(m, None)
+
+            ax.errorbar(
+                x[i], y,
+                yerr=yerr,
+                fmt="o",
+                color=color,
+                capsize=4,
+                label=m,
+            )
+        ax.set_xticks(x)
+        ax.set_xticklabels(models)
+        ax.set_xlabel("Model")
+
     ax.set_ylabel(metric.upper())
     ax.set_yticks(np.arange(0.0, 1.01, 0.25))
-    ax.legend(title="Model")
     ax.set_ylim(0, 1)
-    ax.xaxis.set_major_locator(MultipleLocator(50))
+    ax.legend(title="Model")
     ax.grid(True, which="both", alpha=0.3)
     plt.tight_layout()
     plt.show()
@@ -279,10 +352,13 @@ def main():
     df_summ = summarize_out_of_sample(results, cause=cause_of_interest)
 
     # aggregate C-index over folds
-    agg_cidx = aggregate_out_of_sample(df_summ, metric="cidx")
-
+    agg_cidx_deephit = aggregate_out_of_sample(df_summ, metric = "c_deephit")
+    agg_cidx_antolini = aggregate_out_of_sample(df_summ, metric = "ctd_antolini")
+    
     # plot aggregated C-index
-    plot_out_of_sample(agg_cidx, metric="cidx", cause=cause_of_interest)
+    plot_out_of_sample(agg_cidx_deephit, metric=("c_deephit"), cause=cause_of_interest)
+    plot_out_of_sample(agg_cidx_antolini, metric=("ctd_antolini"), cause=cause_of_interest)
+
 
 
 if __name__ == "__main__":
