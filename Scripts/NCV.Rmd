@@ -252,21 +252,21 @@ for (model in models) {
   horizon_idx <- c(5)
   horizon <- times[horizon_idx]
   
-  plotFrame <- CalibrationPlot(model_name = model,
-                               predictions = cause1[, horizon_idx],
-                               data = all_test_folds, 
-                               time = all_test_folds$time, 
-                               status = all_test_folds$event, 
-                               tau = horizon, 
-                               cause=1, 
-                               cens.code=0,
-                               predictions.type = "CIF", 
-                               method = "pseudovalues",
-                               #method = "subdistribution",
-                               bandwidth = NULL,
-                               quantiles=10,
-                               n.knots = 5,
-                               graph = TRUE)
+  # plotFrame <- CalibrationPlot(model_name = model,
+  #                              predictions = cause1[, horizon_idx],
+  #                              data = all_test_folds, 
+  #                              time = all_test_folds$time, 
+  #                              status = all_test_folds$event, 
+  #                              tau = horizon, 
+  #                              cause=1, 
+  #                              cens.code=0,
+  #                              predictions.type = "CIF", 
+  #                              method = "pseudovalues",
+  #                              #method = "subdistribution",
+  #                              bandwidth = NULL,
+  #                              quantiles=10,
+  #                              n.knots = 5,
+  #                              graph = TRUE)
   
   
   print(plotFrame$graphs)

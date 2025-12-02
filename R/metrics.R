@@ -168,51 +168,67 @@ CalibrationPlot <- function(model_name=NULL,
       plotFrames[[i]]=data.frame(pred=tapply(prediction,pcut,mean),
                            obs=obs)
       
-      # 3) Subdistribution hazard method
-    } else if (method == "subdistribution"){
-      ### to avoid inf,na
-      eps <- 1e-6
-      prediction_clamped <- pmin(pmax(prediction, eps), 1 - eps)
-      cll_pred <- log(-log(1 - prediction_clamped))
-      # Splines
-      basis           <- splines::ns(cll_pred, df = n.knots + 1)
-      colnames(basis) <- paste0("basisf_", colnames(basis))
-      cols            <- colnames(basis)
-      basis           <- cbind.data.frame(basis, time)
-      basis$status    <- status  
+      #3) Subdistribution hazard method
+      } else if (method == "subdistribution"){
+        ### to avoid inf,na
+        eps <- 1e-6
+        prediction_clamped <- pmin(pmax(prediction, eps), 1 - eps)
+        cll_pred <- log(-log(1 - prediction_clamped))
+        
+        # Complementary log-log
+        ## attempt spline + FGR in a try()
+        res <- try({
+          # Splines
+          basis           <- splines::ns(cll_pred, df = n.knots + 1)
+          colnames(basis) <- paste0("basisf_", colnames(basis))
+          cols            <- colnames(basis)
+          basis           <- cbind.data.frame(basis, time)
+          basis$status    <- status  
+          
+          # Calibrate
+          calib_fgr <- riskRegression::FGR(
+            formula = reformulate(response = "prodlim::Hist(time, status)",
+                                  termlabels = cols),
+            cause   = cause,
+            data    = basis
+          )
+          
+          data.frame(
+            pred = prediction,
+            obs  = predict(calib_fgr, times = eval_time, newdata = basis)
+          )
+        }, silent = TRUE)
+        
+        if (inherits(res, "try-error")) {
+          warning(sprintf(
+            "CalibrationPlot: FGR spline calibration failed at tau = %g (cause %d): %s",
+            eval_time, cause, attr(res, "condition")$message
+          ))
+          
+          ## define NA calibration curve here
+          plotFrames[[i]] <- data.frame(
+            pred = rep(NA_real_, length(prediction)),
+            obs  = rep(NA_real_, length(prediction))
+          )
+        } else {
+          plotFrames[[i]] <- res
+        }
       
-      # Calibrate 
-      calib_fgr <- riskRegression::FGR(
-        formula = reformulate(response = "prodlim::Hist(time, status)",
-                              termlabels = cols),
-        cause   = cause,
-        data    = basis
-      )
-      
-      data.frame(
-        pred = prediction,
-        obs  = predict(calib_fgr, times = eval_time, newdata = basis)
-      )
-      
-      if (is.null(res)) {
-        next
-      } else {
-        plotFrames[[i]] <- res
-      }
+    ### outside the ifs
     } else {
       stop("Error. Enter a method to calculate the approximation to observed values. The options are 'pseudovalues', 'quantiles' or 'subdistribution'.")
     }
+  
     # Calculate the error
     error <- plotFrames[[i]]$pred - plotFrames[[i]]$obs
     # Compute the numerical measures
     measures[[i]] <- data.frame(
-      "tau" = eval_time,
-      "ICI" = mean(abs(error)),
-      "E50"   = unname(quantile(abs(error), 0.5)),
-      "E90"   = unname(quantile(abs(error), 0.9)),
-      #setNames(quantile(abs(error), c(0.5, 0.9)), c("E50", "E90")),
-      "Emax" = max(abs(error)),
-      "Root squared bias" = sqrt(mean(error^2))
+      tau  = eval_time,
+      ICI  = mean(abs(error), na.rm = TRUE),
+      E50  = suppressWarnings(unname(quantile(abs(error), 0.5, na.rm = TRUE))),
+      E90  = suppressWarnings(unname(quantile(abs(error), 0.9, na.rm = TRUE))),
+      Emax = max(abs(error), na.rm = TRUE),
+      Root.squared.bias = sqrt(mean(error^2, na.rm = TRUE))
     )
     # Plot and Fit a LOESS smooth curve to the pseudo-values vs predicted CIFs
     if (graph == TRUE) {
@@ -397,8 +413,8 @@ score_from_cifs <- function(out, test, times, causes,
                                  cause = k, 
                                  cens.code = 0,
                                  predictions.type = "CIF", 
-                                 method = "pseudovalues",
-                                 #method = "subdistribution",
+                                 #method = "pseudovalues",
+                                 method = "subdistribution",
                                  #method = "quantiles",
                                  bandwidth = NULL,
                                  quantiles = 10,
