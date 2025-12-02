@@ -247,17 +247,27 @@ summarize_out_of_sample <- function(results, times) {
         auc <- res_fold$cause_auc[[cause]]
         cidx_pec <- res_fold$cause_cindex_pec[[cause]]
         cidx_survM <- res_fold$cause_cindex_survM[[cause]]
-        
+        calib_meas <- res_fold$cause_calib_measures[[cause]]
+
         tab[[length(tab) + 1]] <- data.frame(
             model = model,
             fold = v,
             cause = cause,
+            # riskregression
             bs = bs,
             ibs = ibs,
             auc = auc,
+            # pec
             cidx_pec = cidx_pec,
+            # survmetrics
             cidx_survM = cidx_survM[[1]], ## survmetrics Cindex
             survM_eval = cidx_survM[[2]], ## survmetrics internally computed tau
+            # numerical calibration
+            ICI = calib_meas[["ICI"]],
+            E50 = calib_meas[["E50"]],
+            E90 = calib_meas[["E90"]],
+            Emax = calib_meas[["Emax"]],
+            Root_squared_bias = calib_meas[["Root.squared.bias"]],
             times = times
           )
       }
@@ -286,17 +296,25 @@ aggregate_out_of_sample <- function(df) {
   cidx_pec <-  data.frame(agg_one("cidx_pec"))
   cidx_survM <-  data.frame(agg_one("cidx_survM"))
   survM_eval <-  data.frame(agg_one("survM_eval"))
+  ICI <- data.frame(agg_one("ICI"))
+  E50 <- data.frame(agg_one("E50"))
+  E90 <- data.frame(agg_one("E90"))
+  Emax <- data.frame(agg_one("Emax"))
+  RSB <- data.frame(agg_one("Root_squared_bias"))
   
-  list(bs = bs, ibs = ibs, auc = auc, cidx_pec=cidx_pec, cidx_survM = cidx_survM, survM_eval = survM_eval)
+  list(bs = bs, ibs = ibs, auc = auc, cidx_pec = cidx_pec, cidx_survM = cidx_survM, 
+       survM_eval = survM_eval, ICI = ICI, E50 = E50,E90 = E90, Emax = Emax,
+       RSB = RSB)
 }
 
 
-plot_out_of_sample <- function(agg, metrics = c("bs", "ibs", "auc", "cidx_pec", "cidx_survM"), 
+plot_out_of_sample <- function(agg, metrics = c("bs", "ibs", "auc", "cidx_pec", "cidx_survM",
+                                                "ICI", "E50", "E90", "Emax", "RSB"), 
                                cause = NULL, plot_tau = TRUE) {
 
   for (metric in metrics) {
     
-    if (metric %in% c("bs", "auc", "cidx_pec", "cidx_survM")) ylimit <- c(0, 1)
+    if (metric %in% c("bs", "auc", "cidx_pec", "cidx_survM", "ICI", "E50", "E90", "Emax", "RSB")) ylimit <- c(0, 1)
 
     df <- agg[[metric]]
     # if cause no given then the cause 1 
@@ -315,7 +333,7 @@ plot_out_of_sample <- function(agg, metrics = c("bs", "ibs", "auc", "cidx_pec", 
         tau_med <- unique(tau_df$x[, "median"], na.rm = TRUE)
         tau_mu  <- unique(tau_df$x[, "mean"], na.rm = TRUE)}
         
-    } else if (metric %in% c("bs","auc","cidx_pec")) {
+    } else if (metric %in% c("bs","auc","cidx_pec", "ICI", "E50", "E90", "Emax", "RSB")) {
       tau <- df$time
     } 
 
@@ -349,7 +367,7 @@ plot_out_of_sample <- function(agg, metrics = c("bs", "ibs", "auc", "cidx_pec", 
         labs(linetype = NULL) 
     }
     
-    if (plot_tau && metric %in% c("bs","auc","cidx_pec") && !is.null(tau)) {
+    if (plot_tau && metric %in% c("bs","auc","cidx_pec", "ICI", "E50", "E90", "Emax", "RSB") && !is.null(tau)) {
       p <- p +
         geom_vline(xintercept = tau, linetype = "dashed", color = "grey70")
     }

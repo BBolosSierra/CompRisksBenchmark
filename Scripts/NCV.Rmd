@@ -249,7 +249,7 @@ for (model in models) {
   cause1 <- all_cifs[[model]][ , 1, ]
   cause2 <- all_cifs[[model]][ , 2, ]
   
-  horizon_idx <- 5
+  horizon_idx <- c(5)
   horizon <- times[horizon_idx]
   
   plotFrame <- CalibrationPlot(model_name = model,
@@ -261,14 +261,16 @@ for (model in models) {
                                cause=1, 
                                cens.code=0,
                                predictions.type = "CIF", 
-                               #method = "pseudovalues",
-                               method = "subdistribution",
+                               method = "pseudovalues",
+                               #method = "subdistribution",
                                bandwidth = NULL,
                                quantiles=10,
                                n.knots = 5,
                                graph = TRUE)
-  print(plotFrame$graph)
-
+  
+  
+  print(plotFrame$graphs)
+  
 }
 
 ```
@@ -278,7 +280,7 @@ tab <- summarize_out_of_sample(res, times)
 
 agg <- aggregate_out_of_sample(tab)
 
-plot_out_of_sample(agg, metrics = c("bs", "ibs", "auc", "cidx_pec", "cidx_survM"),
+plot_out_of_sample(agg, metrics = c("bs", "ibs", "auc", "cidx_pec", "cidx_survM", "ICI", "E50", "E90", "Emax", "RSB"),
                    cause = 1, plot_tau = TRUE)
 ```
 
@@ -286,9 +288,6 @@ plot_out_of_sample(agg, metrics = c("bs", "ibs", "auc", "cidx_pec", "cidx_survM"
 ```{r}
 times
 ```
-
-
-add C-index pec  
 
 
 ```{r}
@@ -315,6 +314,7 @@ for (i in seq_len(outer_folds)) {
 
 
 ```
+
 
 
 ### Synthetic data from DeepHit
