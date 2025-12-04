@@ -354,7 +354,7 @@ def main():
     # aggregate C-index over folds
     agg_cidx_deephit = aggregate_out_of_sample(df_summ, metric = "c_deephit")
     agg_cidx_antolini = aggregate_out_of_sample(df_summ, metric = "ctd_antolini")
-    
+    print(agg_cidx_antolini)
     # plot aggregated C-index
     plot_out_of_sample(agg_cidx_deephit, metric=("c_deephit"), cause=cause_of_interest)
     plot_out_of_sample(agg_cidx_antolini, metric=("ctd_antolini"), cause=cause_of_interest)

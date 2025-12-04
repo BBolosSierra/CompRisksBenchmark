@@ -1,5 +1,8 @@
 ### our own implementation for calibration
-# so we have multiple method options:
+## Method is based on pseudovalues
+## Smoothing can be done via:
+## LOESS or Neareast neighbours with bandwidth
+## Inspired by Van Geloven 2022 https://github.com/survival-lumc/ValidationCompRisks/tree/main
 CalibrationPlot <- function(model_name=NULL, 
                             predictions, # any model CIF or S predictions
                             data, 
@@ -8,17 +11,14 @@ CalibrationPlot <- function(model_name=NULL,
                             tau, 
                             cause=1, 
                             cens.code=0,
+                            loess_smoothing = TRUE, 
                             predictions.type = c("CIF", "survival"), # only ready for cmprsk
-                            method = c("quantiles", "pseudovalues", "subdistribution"),
-                            #kernel.smoothing = TRUE,
                             bandwidth = NULL,
-                            quantiles=10,
-                            n.knots = 5,
                             graph = TRUE) {
   
   if (missing(predictions.type) || is.null(predictions.type)) { stop("Error. Enter the type of predictions 'CIF' or 'survival'")}
   if (predictions.type == "survival") {predictions = 1-predictions}
-  #browser()
+  
   tau <- as.numeric(tau)
   
   # predictions to matrix
@@ -62,163 +62,97 @@ CalibrationPlot <- function(model_name=NULL,
     }
     
     # 1) Pseudovalue method
-    if (method == "pseudovalues"){
-      # 1.1 Calculate pseudovalues with prodlim
-      margForm <- prodlim::Hist(time, status,
-                                cens.code=cens.code)~1
-      margFit  <- prodlim::prodlim(margForm,data=data)
-      
-      pseudo   <- prodlim::jackknife(margFit,
-                                     cause=cause,
-                                     times=eval_time)
-      
-      # Alternatively with pseudoci
-      #cause_col <-  paste0("cause", cause)
-      #pseudo <- pseudo::pseudoci(time, status, tmax=tau)$pseudo[[cause_col]]
-      
-      # 1.2 Nearest neighbors kernel smoothing with prodlim
-      #predictions<- round(p,2)
-      # prediction <- na.omit(prediction)
-      # bw <- bandwidth
-      # if (is.null(bandwidth)) {
-      #   bw <- prodlim::neighborhood(prediction, bandwidth)$bandwidth
-      # }
-      # nbh <- prodlim::meanNeighbors(x=prediction,y=pseudo,bandwidth=bw)
-      # plotFrames[[i]] <- data.frame(pred=nbh$uniqueX,obs=nbh$averageY)
-      # # Next step: Alternative for neareast neighbours ?
-      
-      keep <- !is.na(prediction) & !is.na(pseudo)
-      if (sum(keep) < 5L) {
-        warning(sprintf(
-          "CalibrationPlot (pseudovalues): <5 non-missing points at tau = %g; skipping.",
-          eval_time
-        ))
-        next
-      }
-      pred_use   <- as.numeric(prediction[keep])
-      pseudo_use <- as.numeric(pseudo[keep])
-      
-      x <- pred_use
-      y <- pseudo_use
-      
-      # adding a small value to avoid label error due to ties
-      # error occurrs when many patients have the same prediction...
-      # this is adding a tiny perturbation
-      if (length(unique(x)) < length(x)) {
-        x <- jitter(x, factor = 1e-6)
-      }
-      
+    # 1.1 Calculate pseudovalues with prodlim
+    margForm <- prodlim::Hist(time, status,
+                              cens.code=cens.code)~1
+    margFit  <- prodlim::prodlim(margForm,data=data)
+    
+    pseudo   <- prodlim::jackknife(margFit,
+                                   cause=cause,
+                                   times=eval_time)
+    
+    # Alternatively with pseudoci
+    #cause_col <-  paste0("cause", cause)
+    #pseudo <- pseudo::pseudoci(time, status, tmax=tau)$pseudo[[cause_col]]
+    
+    #predictions<- round(p,2)
+    # prediction <- na.omit(prediction)
+    # bw <- bandwidth
+    # if (is.null(bandwidth)) {
+    #   bw <- prodlim::neighborhood(prediction, bandwidth)$bandwidth
+    # }
+    # nbh <- prodlim::meanNeighbors(x=prediction,y=pseudo,bandwidth=bw)
+    # plotFrames[[i]] <- data.frame(pred=nbh$uniqueX,obs=nbh$averageY)
+    # # Next step: Alternative for neareast neighbours ?
+    
+    keep <- !is.na(prediction) & !is.na(pseudo)
+    if (sum(keep) < 5L) {
+      warning(sprintf(
+        "CalibrationPlot (pseudovalues): <5 non-missing points at tau = %g; skipping.",
+        eval_time
+      ))
+      next
+    }
+    pred_use   <- as.numeric(prediction[keep])
+    pseudo_use <- as.numeric(pseudo[keep])
+    
+    x <- pred_use
+    y <- pseudo_use
+    
+    # adding a small value to avoid label error due to ties
+    # error occurrs when many patients have the same prediction...
+    # this is adding a tiny perturbation
+    if (length(unique(x)) < length(x)) {
+      x <- jitter(x, factor = 1e-6)
+    }
+    
+    # 1.2 Nearest neighbors kernel smoothing with prodlim
+    if (!loess_smoothing) {
       bw <- bandwidth
       if (is.null(bandwidth)) {
         bw <- prodlim::neighborhood(x, bandwidth)$bandwidth
       }
-
+      
       nbh <- prodlim::meanNeighbors(x = x, y = y, bandwidth = bw)
-
+      
       plotFrames[[i]] <- data.frame(
         pred = nbh$uniqueX,
-        obs  = nbh$averageY
+        obs  = nbh$averageY,
+        lower = NA,
+        upper = NA
       )
-      # 1.3 Smooth using LOESS instead of prodlim::meanNeighbors
-      # df_smooth <- data.frame(pred = pred_use, obs = pseudo_use)
-      # 
-      # span_val <- if (is.null(bandwidth)) 0.75 else bandwidth
-      # 
-      # fit_loess <- tryCatch(
-      #   stats::loess(obs ~ pred, data = df_smooth, span = span_val),
-      #   error = function(e) {
-      #     warning(sprintf(
-      #       "CalibrationPlot (pseudovalues): loess() failed at tau = %g: %s; skipping.",
-      #       eval_time, conditionMessage(e)
-      #     ))
-      #     return(NULL)
-      #   }
-      # )
-      # if (is.null(fit_loess)) next
-      # 
-      # grid_pred <- seq(min(pred_use), max(pred_use), length.out = 100)
-      # sm_obs    <- stats::predict(fit_loess, newdata = data.frame(pred = grid_pred))
-      # 
-      # plotFrames[[i]] <- data.frame(
-      #   pred = grid_pred,
-      #   obs  = sm_obs
-      # )
+      # if we want uncertainty we need boostrap here..
       
-    # 2) Quantiles method  
-    } else if (method == "quantiles") {
-      # Create levels of intervals for predicted risk
-      pcut <- cut(prediction,quantiles,include.lowest=TRUE)
-      # Calculate the mean per each of level
-      Pred=tapply(prediction,pcut,mean)
-      # Levels as dataset
-      newdata=data.frame(pcut=levels(pcut))
-      # Fit prodlim. Discrete predictor variable: pcut 
-      qfit <- prodlim::prodlim(formula = prodlim::Hist(time,
-                                                       status,
-                                                       cens.code) ~ pcut, data = data)
-      
-      # Observed risk 
-      obs = stats::predict(qfit, newdata = data.frame(pcut=levels(pcut)), 
-                           cause=cause,
-                           mode="matrix",
-                           times=eval_time,
-                           type="cuminc") ### what if survival?
-      
-      # Dataframe with both observed and predicted
-      plotFrames[[i]]=data.frame(pred=tapply(prediction,pcut,mean),
-                           obs=obs)
-      
-      #3) Subdistribution hazard method
-      } else if (method == "subdistribution"){
-        ### to avoid inf,na
-        eps <- 1e-6
-        prediction_clamped <- pmin(pmax(prediction, eps), 1 - eps)
-        cll_pred <- log(-log(1 - prediction_clamped))
-        
-        # Complementary log-log
-        ## attempt spline + FGR in a try()
-        res <- try({
-          # Splines
-          basis           <- splines::ns(cll_pred, df = n.knots + 1)
-          colnames(basis) <- paste0("basisf_", colnames(basis))
-          cols            <- colnames(basis)
-          basis           <- cbind.data.frame(basis, time)
-          basis$status    <- status  
-          
-          # Calibrate
-          calib_fgr <- riskRegression::FGR(
-            formula = reformulate(response = "prodlim::Hist(time, status)",
-                                  termlabels = cols),
-            cause   = cause,
-            data    = basis
-          )
-          
-          data.frame(
-            pred = prediction,
-            obs  = predict(calib_fgr, times = eval_time, newdata = basis)
-          )
-        }, silent = TRUE)
-        
-        if (inherits(res, "try-error")) {
-          warning(sprintf(
-            "CalibrationPlot: FGR spline calibration failed at tau = %g (cause %d): %s",
-            eval_time, cause, attr(res, "condition")$message
-          ))
-          
-          ## define NA calibration curve here
-          plotFrames[[i]] <- data.frame(
-            pred = rep(NA_real_, length(prediction)),
-            obs  = rep(NA_real_, length(prediction))
-          )
-        } else {
-          plotFrames[[i]] <- res
-        }
-      
-    ### outside the ifs
+    # 1.3 Smooth using LOESS instead of prodlim::meanNeighbors
     } else {
-      stop("Error. Enter a method to calculate the approximation to observed values. The options are 'pseudovalues', 'quantiles' or 'subdistribution'.")
+      # order by risk
+      ord <- order(pred_use)
+      pred_use   <- pred_use[ord]
+      pseudo_use <- pseudo_use[ord]
+      
+      pseu <- data.frame(
+        risk       = pred_use,
+        pseudovalue = pseudo_use
+      )
+      # local linear loess, I guess span can be changed
+      # polinomial degree 1
+      fit_loess <- stats::loess(
+        pseudovalue ~ risk,
+        data   = pseu,
+        degree = 1,
+        span   = 0.3
+      )
+      
+      smooth_pseudos <- predict(fit_loess, se = TRUE)
+      
+      plotFrames[[i]] <- data.frame(
+        pred  = pseu$risk,
+        obs   = smooth_pseudos$fit,
+        lower = pmax(smooth_pseudos$fit - qt(0.975, smooth_pseudos$df) * smooth_pseudos$se, 0),
+        upper = pmin(smooth_pseudos$fit + qt(0.975, smooth_pseudos$df) * smooth_pseudos$se, 1)
+      )
     }
-  
+    
     # Calculate the error
     error <- plotFrames[[i]]$pred - plotFrames[[i]]$obs
     # Compute the numerical measures
@@ -230,18 +164,70 @@ CalibrationPlot <- function(model_name=NULL,
       Emax = max(abs(error), na.rm = TRUE),
       Root.squared.bias = sqrt(mean(error^2, na.rm = TRUE))
     )
-    # Plot and Fit a LOESS smooth curve to the pseudo-values vs predicted CIFs
+  
     if (graph == TRUE) {
-      graphs[[i]] <- ggplot(plotFrames[[i]], aes(x = pred, y = obs)) +
-        geom_smooth(method = "loess", color = "blue") +
-        geom_point(alpha = 0.5) +
-        geom_abline(slope = 1, intercept = 0, linetype = "dashed", color = "red") +
+      df <- plotFrames[[i]]
+      # adding barplot spikes as in van geloven 
+      spike_bounds <- c(-0.075, 0)
+      pred_for_hist <- prediction[!is.na(prediction)]
+      
+      x_max <- max(df$pred, na.rm = TRUE)
+      bin_breaks <- seq(0, x_max, length.out = 100 + 1)
+      
+      freqs <- table(cut(pred_for_hist,
+                         breaks = bin_breaks,
+                         include.lowest = TRUE))
+      
+      bins <- bin_breaks[-1]
+      idx_valid      <- which(freqs > 0)
+      freqs_valid    <- as.numeric(freqs[idx_valid])
+      bins_valid     <- bins[idx_valid]
+      
+      spikes_df <- NULL
+      if (length(freqs_valid) > 0L && max(freqs_valid) > min(freqs_valid)) {
+        freqs_rescaled <- spike_bounds[1] +
+          (spike_bounds[2] - spike_bounds[1]) *
+          (freqs_valid - min(freqs_valid)) /
+          (max(freqs_valid) - min(freqs_valid))
+        
+        spikes_df <- data.frame(
+          x  = bins_valid,
+          y0 = spike_bounds[1],
+          y1 = freqs_rescaled
+        )
+      }
+
+      p <- ggplot(df, aes(x = pred, y = obs)) +
+        geom_ribbon(aes(ymin = lower, ymax = upper),
+                    alpha = 0.2) +
+        geom_line(size = 1) +
+        geom_abline(slope = 1, intercept = 0,
+                    linetype = "dashed", color = "red") +
+        scale_y_continuous(
+          breaks = seq(0, 0.6, by = 0.1),
+          limits = c(spike_bounds[1], 0.6)
+        ) +
+        coord_cartesian(xlim = c(0, x_max), expand = FALSE) +
         labs(
           x = "Predicted",
-          y = paste0("Observed (", method, ")"),
-          title =  paste0(model_name, " Calibration plot for ", predictions.type, " with ", method, " at time ", round(eval_time, 1)),
+          y = "Observed (pseudo-values)",
+          title = paste0(
+            model_name, " calibration for ", predictions.type,
+            " at time ", round(eval_time, 1)
+          )
         ) +
         theme_minimal()
+      
+      ## add spikes if available
+      if (!is.null(spikes_df)) {
+        p <- p + geom_segment(
+          data = spikes_df,
+          inherit.aes = FALSE,
+          aes(x = x, xend = x, y = y0, yend = y1)
+        )
+      }
+      
+      graphs[[i]] <- p
       
     } else {
       graphs[[i]] <- NULL
@@ -413,12 +399,13 @@ score_from_cifs <- function(out, test, times, causes,
                                  cause = k, 
                                  cens.code = 0,
                                  predictions.type = "CIF", 
+                                 loess_smoothing = TRUE,
                                  #method = "pseudovalues",
-                                 method = "subdistribution",
+                                 #method = "subdistribution",
                                  #method = "quantiles",
                                  bandwidth = NULL,
-                                 quantiles = 10,
-                                 n.knots = 5,
+                                 #quantiles = 10,
+                                 #n.knots = 5,
                                  graph = FALSE)$calib.measures
     
     # create a data frame for all but na can occurr...
@@ -655,183 +642,255 @@ IntegratedBrierScore <- function(prediction_matrix,
 }
 
 
-# ### our own implementation for calibration
-# # so we have multiple method options:
-# CalibrationPlot <- function(model_name=NULL, 
-#                             predictions, # any model CIF or S predictions
-#                             data, 
-#                             time, 
-#                             status, 
-#                             tau, 
-#                             cause=1, 
-#                             cens.code=0,
-#                             predictions.type = c("CIF", "survival"), # only ready for cmprsk
-#                             method = c("quantiles", "pseudovalues", "subdistribution"),
-#                             #kernel.smoothing = TRUE,
-#                             bandwidth = NULL,
-#                             quantiles=10,
-#                             n.knots = 5,
-#                             graph = TRUE) {
-#   
-#   if (missing(predictions.type) || is.null(predictions.type)) { stop("Error. Enter the type of predictions 'CIF' or 'survival'")}
-#   if (predictions.type == "survival") {predictions = 1-predictions}
-#   #browser()
-#   tau <- as.numeric(tau)
-#   
-#   # predictions to matrix
-#   if (is.null(dim(predictions))) {
-#     # vector
-#     if (length(tau) != 1L) {
-#       stop("If 'predictions' is a vector, 'tau' must have length 1.")
-#     }
-#     pred_mat <- cbind(predictions)
-#   } else {
-#     pred_mat <- as.matrix(predictions)
-#     if (ncol(pred_mat) != length(tau)) {
-#       stop("ncol(predictions) must equal length(tau).")
-#     }
-#   }
-#   plotFrames <- vector("list", length=length(tau))
-#   measures   <- vector("list", length=length(tau))
-#   graphs     <- vector("list", length=length(tau))
-#   for (i in seq_along(tau)){ 
-#     prediction = pred_mat[,i]
-#     eval_time = tau[i]
-#     
-#     # when all preds are the same value
-#     # occurs when tau is very small for instance...
-#     if (length(unique(na.omit(prediction))) <= 1L) {
-#       warning(sprintf(
-#         "CalibrationPlot: all predictions identical at tau = %g; skipping.",
-#         eval_time
-#       ))
-#       next
-#     }
-#     # 1) Pseudovalue method
-#     if (method == "pseudovalues"){
-#       # 1.1 Calculate pseudovalues with prodlim
-#       margForm <- prodlim::Hist(time, status,
-#                                 cens.code=cens.code)~1
-#       margFit  <- prodlim::prodlim(margForm,data=data)
-#       
-#       pseudo   <- prodlim::jackknife(margFit,
-#                                      cause=cause,
-#                                      times=eval_time)
-#       
-#       # Alternatively with pseudoci
-#       #cause_col <-  paste0("cause", cause)
-#       #pseudo <- pseudo::pseudoci(time, status, tmax=tau)$pseudo[[cause_col]]
-#       
-#       # 1.2 Nearest neighbors kernel smoothing with prodlim
-#       #predictions<- round(p,2)
-#       prediction <- na.omit(prediction)
-#       bw <- bandwidth
-#       if (is.null(bandwidth)) {
-#         bw <- prodlim::neighborhood(prediction, bandwidth)$bandwidth
-#       }
-#       nbh <- prodlim::meanNeighbors(x=prediction,y=pseudo,bandwidth=bw)
-#       plotFrames[[i]] <- data.frame(pred=nbh$uniqueX,obs=nbh$averageY)
-#       # Next step: Alternative for neareast neighbours ?
-#       
-#       # 2) Quantiles method  
-#     } else if (method == "quantiles") {
-#       # Create levels of intervals for predicted risk
-#       pcut <- cut(prediction,quantiles,include.lowest=TRUE)
-#       # Calculate the mean per each of level
-#       Pred=tapply(prediction,pcut,mean)
-#       # Levels as dataset
-#       newdata=data.frame(pcut=levels(pcut))
-#       # Fit prodlim. Discrete predictor variable: pcut 
-#       qfit <- prodlim::prodlim(formula = prodlim::Hist(time,
-#                                                        status,
-#                                                        cens.code) ~ pcut, data = data)
-#       
-#       # Observed risk 
-#       obs = stats::predict(qfit, newdata = data.frame(pcut=levels(pcut)), 
-#                            cause=cause,
-#                            mode="matrix",
-#                            times=eval_time,
-#                            type="cuminc") ### what if survival?
-#       
-#       # Dataframe with both observed and predicted
-#       plotFrames[[i]]=data.frame(pred=tapply(prediction,pcut,mean),
-#                                  obs=obs)
-#       
-#       # 3) Subdistribution hazard method
-#     } else if (method == "subdistribution"){
-#       ### to avoid inf,na
-#       eps <- 1e-6
-#       prediction_clamped <- pmin(pmax(prediction, eps), 1 - eps)
-#       cll_pred <- log(-log(1 - prediction_clamped))
-#       
-#       # Complementary log-log
-#       res <- tryCatch(
-#         {
-#           # Splines
-#           basis           <- splines::ns(cll_pred, df = n.knots + 1)
-#           colnames(basis) <- paste0("basisf_", colnames(basis))
-#           cols            <- colnames(basis)
-#           basis           <- cbind.data.frame(basis, time)
-#           basis$status    <- status  
-#           
-#           # Calibrate 
-#           calib_fgr <- riskRegression::FGR(
-#             formula = reformulate(response = "prodlim::Hist(time, status)",
-#                                   termlabels = cols),
-#             cause   = cause,
-#             data    = basis
-#           )
-#           
-#           data.frame(
-#             pred = prediction,
-#             obs  = predict(calib_fgr, times = eval_time, newdata = basis)
-#           )
-#         },
-#         error = function(e) {
-#           warning(sprintf(
-#             "CalibrationPlot: FGR spline calibration failed at tau = %g (cause %d): %s",
-#             eval_time, cause, conditionMessage(e)
-#           ))
-#         }
-#       )
-#       
-#       if (is.null(res)) {
-#         next
-#       } else {
-#         plotFrames[[i]] <- res
-#       }
-#     } else {
-#       stop("Error. Enter a method to calculate the approximation to observed values. The options are 'pseudovalues', 'quantiles' or 'subdistribution'.")
-#     }
-#     # Calculate the error
-#     error <- plotFrames[[i]]$pred - plotFrames[[i]]$obs
-#     # Compute the numerical measures
-#     measures[[i]] <- data.frame(
-#       "tau" = eval_time,
-#       "ICI" = mean(abs(error)),
-#       "E50"   = unname(quantile(abs(error), 0.5)),
-#       "E90"   = unname(quantile(abs(error), 0.9)),
-#       #setNames(quantile(abs(error), c(0.5, 0.9)), c("E50", "E90")),
-#       "Emax" = max(abs(error)),
-#       "Root squared bias" = sqrt(mean(error^2))
-#     )
-#     # Plot and Fit a LOESS smooth curve to the pseudo-values vs predicted CIFs
-#     if (graph == TRUE) {
-#       graphs[[i]] <- ggplot(plotFrames[[i]], aes(x = pred, y = obs)) +
-#         geom_smooth(method = "loess", color = "blue") +
-#         geom_point(alpha = 0.5) +
-#         geom_abline(slope = 1, intercept = 0, linetype = "dashed", color = "red") +
-#         labs(
-#           x = "Predicted",
-#           y = paste0("Observed (", method, ")"),
-#           title =  paste0(model_name, " Calibration plot for ", predictions.type, " with ", method, " at time ", round(eval_time, 1)),
-#         ) +
-#         theme_minimal()
-#       
-#     } else {
-#       graphs[[i]] <- NULL
-#     }
-#     
-#   }
-#   return(list(graphs=graphs, values = plotFrames, calib.measures=measures))
-# }
+### our own implementation for calibration
+# so we have multiple method options:
+CalibrationPlot2 <- function(model_name=NULL,
+                            predictions, # any model CIF or S predictions
+                            data,
+                            time,
+                            status,
+                            tau,
+                            cause=1,
+                            cens.code=0,
+                            predictions.type = c("CIF", "survival"), # only ready for cmprsk
+                            method = c("quantiles", "pseudovalues", "subdistribution"),
+                            #kernel.smoothing = TRUE,
+                            bandwidth = NULL,
+                            quantiles=10,
+                            n.knots = 5,
+                            graph = TRUE) {
+
+  if (missing(predictions.type) || is.null(predictions.type)) { stop("Error. Enter the type of predictions 'CIF' or 'survival'")}
+  if (predictions.type == "survival") {predictions = 1-predictions}
+  #browser()
+  tau <- as.numeric(tau)
+
+  # predictions to matrix
+  if (is.null(dim(predictions))) {
+    # vector
+    if (length(tau) != 1L) {
+      stop("If 'predictions' is a vector, 'tau' must have length 1.")
+    }
+    pred_mat <- cbind(predictions)
+  } else {
+    pred_mat <- as.matrix(predictions)
+    if (ncol(pred_mat) != length(tau)) {
+      stop("ncol(predictions) must equal length(tau).")
+    }
+  }
+  plotFrames <- vector("list", length=length(tau))
+  measures   <- vector("list", length=length(tau))
+  graphs     <- vector("list", length=length(tau))
+
+  for (i in seq_along(tau)){
+    prediction = pred_mat[,i]
+    eval_time = tau[i]
+
+    # when all preds are the same value
+    # occurs when tau is very small for instance...
+    if (length(unique(na.omit(prediction))) <= 1L) {
+      warning(sprintf(
+        "CalibrationPlot: all predictions identical at tau = %g; skipping.",
+        eval_time
+      ))
+      # save an empty measurement
+      measures[[i]] <- data.frame(
+        "tau" = eval_time,
+        "ICI" = NA,
+        "E50" = NA,
+        "E90" = NA,
+        "Emax" = NA,
+        "Root squared bias" = NA
+      )
+      next
+    }
+
+    # 1) Pseudovalue method
+    if (method == "pseudovalues"){
+      # 1.1 Calculate pseudovalues with prodlim
+      margForm <- prodlim::Hist(time, status,
+                                cens.code=cens.code)~1
+      margFit  <- prodlim::prodlim(margForm,data=data)
+
+      pseudo   <- prodlim::jackknife(margFit,
+                                     cause=cause,
+                                     times=eval_time)
+
+      # Alternatively with pseudoci
+      #cause_col <-  paste0("cause", cause)
+      #pseudo <- pseudo::pseudoci(time, status, tmax=tau)$pseudo[[cause_col]]
+
+      # 1.2 Nearest neighbors kernel smoothing with prodlim
+      #predictions<- round(p,2)
+      # prediction <- na.omit(prediction)
+      # bw <- bandwidth
+      # if (is.null(bandwidth)) {
+      #   bw <- prodlim::neighborhood(prediction, bandwidth)$bandwidth
+      # }
+      # nbh <- prodlim::meanNeighbors(x=prediction,y=pseudo,bandwidth=bw)
+      # plotFrames[[i]] <- data.frame(pred=nbh$uniqueX,obs=nbh$averageY)
+      # # Next step: Alternative for neareast neighbours ?
+
+      keep <- !is.na(prediction) & !is.na(pseudo)
+      if (sum(keep) < 5L) {
+        warning(sprintf(
+          "CalibrationPlot (pseudovalues): <5 non-missing points at tau = %g; skipping.",
+          eval_time
+        ))
+        next
+      }
+      pred_use   <- as.numeric(prediction[keep])
+      pseudo_use <- as.numeric(pseudo[keep])
+
+      x <- pred_use
+      y <- pseudo_use
+
+      # adding a small value to avoid label error due to ties
+      # error occurrs when many patients have the same prediction...
+      # this is adding a tiny perturbation
+      if (length(unique(x)) < length(x)) {
+        x <- jitter(x, factor = 1e-6)
+      }
+
+      bw <- bandwidth
+      if (is.null(bandwidth)) {
+        bw <- prodlim::neighborhood(x, bandwidth)$bandwidth
+      }
+
+      nbh <- prodlim::meanNeighbors(x = x, y = y, bandwidth = bw)
+
+      plotFrames[[i]] <- data.frame(
+        pred = nbh$uniqueX,
+        obs  = nbh$averageY
+      )
+      # 1.3 Smooth using LOESS instead of prodlim::meanNeighbors
+      # df_smooth <- data.frame(pred = pred_use, obs = pseudo_use)
+      #
+      # span_val <- if (is.null(bandwidth)) 0.75 else bandwidth
+      #
+      # fit_loess <- tryCatch(
+      #   stats::loess(obs ~ pred, data = df_smooth, span = span_val),
+      #   error = function(e) {
+      #     warning(sprintf(
+      #       "CalibrationPlot (pseudovalues): loess() failed at tau = %g: %s; skipping.",
+      #       eval_time, conditionMessage(e)
+      #     ))
+      #     return(NULL)
+      #   }
+      # )
+      # if (is.null(fit_loess)) next
+      #
+      # grid_pred <- seq(min(pred_use), max(pred_use), length.out = 100)
+      # sm_obs    <- stats::predict(fit_loess, newdata = data.frame(pred = grid_pred))
+      #
+      # plotFrames[[i]] <- data.frame(
+      #   pred = grid_pred,
+      #   obs  = sm_obs
+      # )
+
+      # 2) Quantiles method
+    } else if (method == "quantiles") {
+      # Create levels of intervals for predicted risk
+      pcut <- cut(prediction,quantiles,include.lowest=TRUE)
+      # Calculate the mean per each of level
+      Pred=tapply(prediction,pcut,mean)
+      # Levels as dataset
+      newdata=data.frame(pcut=levels(pcut))
+      # Fit prodlim. Discrete predictor variable: pcut
+      qfit <- prodlim::prodlim(formula = prodlim::Hist(time,
+                                                       status,
+                                                       cens.code) ~ pcut, data = data)
+
+      # Observed risk
+      obs = stats::predict(qfit, newdata = data.frame(pcut=levels(pcut)),
+                           cause=cause,
+                           mode="matrix",
+                           times=eval_time,
+                           type="cuminc") ### what if survival?
+
+      # Dataframe with both observed and predicted
+      plotFrames[[i]]=data.frame(pred=tapply(prediction,pcut,mean),
+                                 obs=obs)
+
+      #3) Subdistribution hazard method
+    } else if (method == "subdistribution"){
+      ### to avoid inf,na
+      eps <- 1e-6
+      prediction_clamped <- pmin(pmax(prediction, eps), 1 - eps)
+      cll_pred <- log(-log(1 - prediction_clamped))
+
+      # Complementary log-log
+      ## attempt spline + FGR in a try()
+      res <- try({
+        # Splines
+        basis           <- splines::ns(cll_pred, df = n.knots + 1)
+        colnames(basis) <- paste0("basisf_", colnames(basis))
+        cols            <- colnames(basis)
+        basis           <- cbind.data.frame(basis, time)
+        basis$status    <- status
+
+        # Calibrate
+        calib_fgr <- riskRegression::FGR(
+          formula = reformulate(response = "prodlim::Hist(time, status)",
+                                termlabels = cols),
+          cause   = cause,
+          data    = basis
+        )
+
+        data.frame(
+          pred = prediction,
+          obs  = predict(calib_fgr, times = eval_time, newdata = basis)
+        )
+      }, silent = TRUE)
+
+      if (inherits(res, "try-error")) {
+        warning(sprintf(
+          "CalibrationPlot: FGR spline calibration failed at tau = %g (cause %d): %s",
+          eval_time, cause, attr(res, "condition")$message
+        ))
+
+        ## define NA calibration curve here
+        plotFrames[[i]] <- data.frame(
+          pred = rep(NA_real_, length(prediction)),
+          obs  = rep(NA_real_, length(prediction))
+        )
+      } else {
+        plotFrames[[i]] <- res
+      }
+      
+    ### outside the ifs
+    } else {
+      stop("Error. Enter a method to calculate the approximation to observed values. The options are 'pseudovalues', 'quantiles' or 'subdistribution'.")
+    }
+
+    # Calculate the error
+    error <- plotFrames[[i]]$pred - plotFrames[[i]]$obs
+    # Compute the numerical measures
+    measures[[i]] <- data.frame(
+      tau  = eval_time,
+      ICI  = mean(abs(error), na.rm = TRUE),
+      E50  = suppressWarnings(unname(quantile(abs(error), 0.5, na.rm = TRUE))),
+      E90  = suppressWarnings(unname(quantile(abs(error), 0.9, na.rm = TRUE))),
+      Emax = max(abs(error), na.rm = TRUE),
+      Root.squared.bias = sqrt(mean(error^2, na.rm = TRUE))
+    )
+    # Plot and Fit a LOESS smooth curve to the pseudo-values vs predicted CIFs
+    if (graph == TRUE) {
+      graphs[[i]] <- ggplot(plotFrames[[i]], aes(x = pred, y = obs)) +
+        #geom_smooth(method = "loess", color = "blue") +
+        geom_point(alpha = 0.5) +
+        geom_abline(slope = 1, intercept = 0, linetype = "dashed", color = "red") +
+        labs(
+          x = "Predicted",
+          y = paste0("Observed (", method, ")"),
+          title =  paste0(model_name, " Calibration plot for ", predictions.type, " with ", method, " at time ", round(eval_time, 1)),
+        ) +
+        theme_minimal()
+
+    } else {
+      graphs[[i]] <- NULL
+    }
+  }
+  return(list(graphs=graphs, values = plotFrames, calib.measures=measures))
+}
+
