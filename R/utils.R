@@ -229,7 +229,7 @@ save_cif_r <- function(out_dir, cif, times, row_ids, causes) {
   arrow::write_parquet(df, file.path(out_dir, "cif.parquet"))
 }
 
-summarize_out_of_sample <- function(results, times) {
+summarize_out_of_sample <- function(results, num_causes, times) {
   tab <- list()
 
   for (i in seq_along(results)) {
@@ -239,8 +239,8 @@ summarize_out_of_sample <- function(results, times) {
     
     for (v in seq_len(outer_folds)) {
       res_fold <- r[[v]]
-      causes <- length(res_fold$cause_bs)
-      
+      causes <- num_causes
+
       for (cause in seq_len(causes)) {
         bs <- res_fold$cause_bs[[cause]]
         ibs <- res_fold$cause_ibs[[cause]]
@@ -248,7 +248,18 @@ summarize_out_of_sample <- function(results, times) {
         cidx_pec <- res_fold$cause_cindex_pec[[cause]]
         cidx_survM <- res_fold$cause_cindex_survM[[cause]]
         calib_meas <- res_fold$cause_calib_measures[[cause]]
-
+        
+        if (!is.null(res_fold$cause_bs[[cause]]))  bs <- res_fold$cause_bs[[cause]] else bs <- array(NA_real_, length(times))
+        if (!is.null(res_fold$cause_ibs[[cause]]))  ibs <- res_fold$cause_ibs[[cause]] else ibs <- array(NA_real_, length(times))
+        if (!is.null(res_fold$cause_auc[[cause]]))  auc <- res_fold$cause_auc[[cause]] else auc <- array(NA_real_, length(times))
+        if (!is.null(res_fold$cause_cindex_pec[[cause]]))  cidx_pec <- res_fold$cause_cindex_pec[[cause]] else cidx_pec <- array(NA_real_, length(times))
+        if (!is.null(res_fold$cause_cindex_survM[[cause]]))  cidx_survM <- res_fold$cause_cindex_survM[[cause]] else cidx_survM <- list(cidx_by_time = rep(NA_real_, length(times)),
+                                                                                                                                        eval_time    = rep(NA_real_, length(times)))
+        if (!is.null(res_fold$cause_calib_measures[[cause]]))  calib_meas <- res_fold$cause_calib_measures[[cause]] else calib_meas <- list(ICI = NA_real_,
+                                                                                                                                            E50 = NA_real_,
+                                                                                                                                            E90  = NA_real_,
+                                                                                                                                            Emax = NA_real_,
+                                                                                                                                            RSB = NA_real_)
         tab[[length(tab) + 1]] <- data.frame(
             model = model,
             fold = v,
@@ -267,7 +278,7 @@ summarize_out_of_sample <- function(results, times) {
             E50 = calib_meas[["E50"]],
             E90 = calib_meas[["E90"]],
             Emax = calib_meas[["Emax"]],
-            Root_squared_bias = calib_meas[["Root.squared.bias"]],
+            RSB = calib_meas[["RSB"]],
             times = times
           )
       }
@@ -276,7 +287,7 @@ summarize_out_of_sample <- function(results, times) {
   do.call(rbind, tab)
 } 
 
-aggregate_out_of_sample <- function(df) {
+aggregate_out_of_sample <- function(df, metrics) {
   agg_one <- function(metric) {
     
     a <- aggregate(df[[metric]], by = list(model=df$model, 
@@ -289,22 +300,15 @@ aggregate_out_of_sample <- function(df) {
                                        lwr = quantile(x, 0.025, na.rm=TRUE, names = FALSE),
                                        upr = quantile(x, 0.975, na.rm=TRUE, names = FALSE)))
   }
+  out <- lapply(metrics, function(m) data.frame(agg_one(m)))
+  names(out) <- metrics
   
-  bs  <- data.frame(agg_one("bs"))
-  ibs <-  data.frame(agg_one("ibs"))
-  auc <-  data.frame(agg_one("auc"))
-  cidx_pec <-  data.frame(agg_one("cidx_pec"))
-  cidx_survM <-  data.frame(agg_one("cidx_survM"))
-  survM_eval <-  data.frame(agg_one("survM_eval"))
-  ICI <- data.frame(agg_one("ICI"))
-  E50 <- data.frame(agg_one("E50"))
-  E90 <- data.frame(agg_one("E90"))
-  Emax <- data.frame(agg_one("Emax"))
-  RSB <- data.frame(agg_one("Root_squared_bias"))
+  if ("cidx_survM" %in% metrics) {
+    surv_evalM <- agg_one("survM_eval")
+    out[["survM_eval"]] <- surv_evalM 
+  }
   
-  list(bs = bs, ibs = ibs, auc = auc, cidx_pec = cidx_pec, cidx_survM = cidx_survM, 
-       survM_eval = survM_eval, ICI = ICI, E50 = E50,E90 = E90, Emax = Emax,
-       RSB = RSB)
+  out
 }
 
 
@@ -321,6 +325,11 @@ plot_out_of_sample <- function(agg, metrics = c("bs", "ibs", "auc", "cidx_pec", 
     if (!is.null(cause)) df <- df[df$cause == cause, , drop = FALSE]
     
     tau <- NULL
+    tau_min <- NULL
+    tau_max <- NULL 
+    tau_med <- NULL 
+    tau_mu <- NULL
+    
     if (metric == "cidx_survM") {
       if (!is.null(agg$survM_eval)) {
         tau_df <- agg$survM_eval
@@ -335,6 +344,24 @@ plot_out_of_sample <- function(agg, metrics = c("bs", "ibs", "auc", "cidx_pec", 
         
     } else if (metric %in% c("bs","auc","cidx_pec", "ICI", "E50", "E90", "Emax", "RSB")) {
       tau <- df$time
+      #browser()
+      if ((length(unique(tau)) == 1) & metric == "cidx_pec") {
+        
+        df$model <- factor(df$model, levels = unique(df$model))
+        
+        p <- ggplot(df, aes(x = model, y = x[, "median"], color = model)) +
+          geom_point(size = 3) +
+          geom_errorbar(aes(ymin = x[, "lwr"], ymax = x[, "upr"]), 
+                        width = 0.15, linewidth = 1) +
+          ylim(ylimit) +
+          labs(x = "Model", y = toupper(metric), color = "Model") +
+          theme_minimal(base_size = 12) +
+          theme(legend.position = "top")
+        
+        print(p)
+        next
+
+      }
     } 
 
     p <- ggplot(df, aes(x = time, y = x[, "median"], group = model)) +
@@ -475,4 +502,43 @@ summarize_outer_results <- function(results) {
     ibs_per_time       = ibs_per_time,
     ibs_summary        = ibs_summary
   )
+}
+
+# Used for Brier and RMST computation
+trapezoidal.integration <- function(x, y) {
+  if (length(x) != length(y)) stop("x and y must have the same length")
+  sum(diff(x) * (head(y, -1) + tail(y, -1)) / 2)
+}
+
+
+compute_rmlt_from_cif <- function(out, 
+                                  times,
+                                  tau = max(times)) {
+  # restrict the analysis to times up until tau
+  idx_t <- which(times <= tau)
+  
+  d <- dim(out)
+  n <- d[1]
+  K <- d[2]
+  Tm <- d[3]
+  
+  idx_t <- which(times <= tau)
+  if (length(idx_t) < 2L) {
+    # no interval to integrate
+    res <- matrix(0, nrow = n, ncol = K)
+    colnames(res) <- paste0("cause_", seq_len(K))
+    return(res)
+  }
+  
+  times_use <- times[idx_t]
+  
+  res <- matrix(NA_real_, nrow=n, ncol=K)
+  for (k in seq_len(K)) {
+    cif_mat <- out[, k, idx_t, drop = FALSE]
+    cif_mat <- matrix(cif_mat, nrow = n, ncol = length(idx_t))
+    res[, k] <- apply(cif_mat, 1L, trapezoidal.integration, x = times_use)
+  }
+  
+  colnames(res) <- paste0("cause_", seq_len(K))
+  res
 }

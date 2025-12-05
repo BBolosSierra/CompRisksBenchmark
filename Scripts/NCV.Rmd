@@ -146,13 +146,17 @@ models <- list("FGR", "RSF", "DeSurv")
 outer_folds = 5
 
 res <- list()
+res_rmlt <- list()
+
 all_cifs <- list()
 all_test <- list()
+all_rmlt <- list()
 
 for (model in models) {
   fold_dir <- file.path(data_root, dataset, model)
   
   res[[model]] <- vector("list", outer_folds)
+  res_rmlt[[model]]  <- vector("list", outer_folds)
   
   for (v in seq_len(outer_folds)) {
     cif_path <- file.path(fold_dir, sprintf("outer_%d", v),
@@ -172,6 +176,9 @@ for (model in models) {
     n  <- nrow(df_test)
     K  <- length(causes)
     Tm <- length(times)
+    
+    # cause of interest 
+    cause_idx = 1  
     
     if (!("row_id" %in% names(df_cif))) {
       stopifnot(n * K * Tm == nrow(df_cif))
@@ -197,9 +204,7 @@ for (model in models) {
       out <- aperm(array(df_cif$cif, dim = c(K, Tm, n)), c(3, 1, 2))
       
       #browser()
-      #out <- aperm(array(df_cif$cif, dim = c(K, Tm, n)), c(3, 1, 2))  # -> (n, K, T)
       set.seed(56)
-      cause_idx <- 1L
       ids <- sample(seq_len(n), size = min(50, n))
       matplot(times, t(out[ids, cause_idx, ]), type = "l", lty = 1,
               xlab = "Time", 
@@ -211,7 +216,6 @@ for (model in models) {
       out <- array(df_cif$cif, dim = c(n, K, Tm))
       
       set.seed(56)
-      cause_idx <- 1L
       ids <- sample(seq_len(n), size = min(50, n))
       matplot(times, t(out[ids, cause_idx, ]), type = "l", lty = 1,
               xlab = "Time", 
@@ -220,8 +224,8 @@ for (model in models) {
                            "- Model", model))
       
     }
-    
-    ### evaluation of outer_folds
+
+    ### evaluation of outer_folds at multiple time points
     res[[model]][[v]] <- score_from_cifs(
       out      = out,
       test     = df_test, 
@@ -229,7 +233,9 @@ for (model in models) {
       causes   = causes, 
       time_col = "time", 
       status_col = "event", 
-      metrics = c("brier","auc"),
+      metrics = c("brier","auc", 
+                  "cidx_pec", "cidx_survM", 
+                  "calib_measures"),
       summary = c("ibs"),
       cens.method = "ipcw", 
       cens.model = "km"
@@ -237,17 +243,37 @@ for (model in models) {
     
     all_cifs[[model]][[v]] <- out
     all_test[[v]] <- df_test
+    
+    ### Computation of RMST
+    all_rmlt[[model]][[v]] <- compute_rmlt_from_cif(out, 
+                                      times, 
+                                      tau = max(times))
+    ## Evaluation of RMST of 
+    res_rmlt[[model]][[v]] <- score_from_rmlt(
+        rmlt      = all_rmlt[[model]][[v]],
+        test     = df_test,
+        times    = max(times),
+        causes   = causes,
+        time_col = "time",
+        status_col = "event",
+        metrics = c("cidx_pec"),
+        cens.method = "ipcw",
+        cens.model = "km"
+      )
+    #browser()
+    
   }
   #browser()
-  
+  # concatenate folds cifs results, to get the full prediction test
   all_cifs[[model]] <- abind::abind(all_cifs[[model]], 
                                     along = 1)
   all_test_folds <- do.call(rbind, all_test)
   ## calibration across all outer folds at once, 
   ## we could potentially do a calibration plot per fold, 
   ## but might be better a global calibration plot
-  cause1 <- all_cifs[[model]][ , 1, ]
-  cause2 <- all_cifs[[model]][ , 2, ]
+  cause1 <- all_cifs[[model]][ , cause_idx, ]
+  #cause1 <- all_cifs[[model]][ , 1, ]
+  #cause2 <- all_cifs[[model]][ , 2, ]
   
   horizon_idx <- c(5)
   horizon <- times[horizon_idx]
@@ -289,9 +315,9 @@ for (model in models) {
 ```
 
 ```{r}
-tab <- summarize_out_of_sample(res, times)
+tab <- summarize_out_of_sample(res, num_causes = 2, times)
 
-agg <- aggregate_out_of_sample(tab)
+agg <- aggregate_out_of_sample(tab, metrics = c("bs","ibs","auc","cidx_pec","cidx_survM","ICI","E50","E90","RSB", "Emax"))
 
 plot_out_of_sample(agg, metrics = c("bs", "ibs", "auc", "cidx_pec", "cidx_survM", "ICI", "E50", "E90", "Emax", "RSB"),
                    cause = 1, plot_tau = TRUE)
@@ -302,6 +328,17 @@ plot_out_of_sample(agg, metrics = c("bs", "ibs", "auc", "cidx_pec", "cidx_survM"
 times
 ```
 
+```{r}
+tab <- summarize_out_of_sample(res_rmlt, num_causes = 2, times = max(times))
+
+agg <- aggregate_out_of_sample(tab, metrics = c("cidx_pec"))
+
+plot_out_of_sample(agg, metrics = c("cidx_pec"),
+                   cause = 1, plot_tau = TRUE)
+```
+```{r}
+print(data.frame(agg[["cidx_pec"]]))
+```
 
 ```{r}
 library(jsonlite)

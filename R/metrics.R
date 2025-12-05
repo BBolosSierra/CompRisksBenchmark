@@ -56,7 +56,7 @@ CalibrationPlot <- function(model_name=NULL,
         "E50" = NA,
         "E90" = NA,
         "Emax" = NA,
-        "Root squared bias" = NA
+        "RSB" = NA
       )
       next
     }
@@ -162,7 +162,7 @@ CalibrationPlot <- function(model_name=NULL,
       E50  = suppressWarnings(unname(quantile(abs(error), 0.5, na.rm = TRUE))),
       E90  = suppressWarnings(unname(quantile(abs(error), 0.9, na.rm = TRUE))),
       Emax = max(abs(error), na.rm = TRUE),
-      Root.squared.bias = sqrt(mean(error^2, na.rm = TRUE))
+      RSB = sqrt(mean(error^2, na.rm = TRUE))
     )
   
     if (graph == TRUE) {
@@ -209,8 +209,8 @@ CalibrationPlot <- function(model_name=NULL,
         ) +
         coord_cartesian(xlim = c(0, x_max), expand = FALSE) +
         labs(
-          x = "Predicted",
-          y = "Observed (pseudo-values)",
+          x = "Predicted risk",
+          y = "Observed proportions (pseudo-values)",
           title = paste0(
             model_name, " calibration for ", predictions.type,
             " at time ", round(eval_time, 1)
@@ -239,7 +239,7 @@ CalibrationPlot <- function(model_name=NULL,
 
 # SurvMetrics function to calculate the C-index CR
 # Follows Wolbers notation, but fails to account 
-# for varying time of evaluation
+# for varying time of evaluation (always evaluates at tmax)
 # it is also very slow
 CindexCR <- function(time, status, predicted, Cause_int = 1) {
   if (any(is.na(time))) {
@@ -291,6 +291,7 @@ CindexCR <- function(time, status, predicted, Cause_int = 1) {
       N_t[i, ] <- 1
     }
   }
+  #browser()
   Num_mat <- (A + B) * Q * N_t
   Den_mat <- (A + B) * N_t
   Num <- sum(Num_mat)
@@ -302,9 +303,11 @@ CindexCR <- function(time, status, predicted, Cause_int = 1) {
 # generic function to calculate brier
 score_from_cifs <- function(out, test, times, causes,
                             time_col = "time", status_col = "event",
-                            metrics = c("brier","auc", "cindex_tau"),
+                            metrics = c("brier","auc", "cindex_pec"),
                             summary = c("ibs","risks"),
-                            cens.method = "ipcw", cens.model = "km",
+                            cens.method = "ipcw", 
+                            cens.model = "km",
+                            cens.code = 0, 
                             se.fit = FALSE) {
   d <- dim(out)
   n <- d[1]
@@ -313,15 +316,31 @@ score_from_cifs <- function(out, test, times, causes,
   
   f <- as.formula(sprintf("Hist(%s,%s) ~ 1", time_col, status_col))
   
-  res <- vector("list", length(causes))
-  names(res) <- paste0("cause_", causes)
+  comp_brier   <- "brier"        %in% metrics
+  comp_auc     <- "auc"          %in% metrics
+  comp_pec     <- "cidx_pec"     %in% metrics
+  comp_survM   <- "cidx_survM"   %in% metrics
+  comp_calib   <- "calib_measures" %in% metrics
+  comp_ibs     <- comp_brier && ("ibs" %in% summary)
   
-  cause_scores <- list()
-  cause_ibs    <- list()
-  cause_auc    <- list()
-  cause_cindex_pec  <- list()
-  cause_cindex_survM  <- list()
-  cause_calib_measures <- list()
+  cause_scores          <- if (comp_brier) vector("list", length(causes)) else NULL
+  cause_ibs             <- if (comp_ibs)   vector("list", length(causes)) else NULL
+  cause_auc             <- if (comp_auc)   vector("list", length(causes)) else NULL
+  cause_cindex_pec      <- if (comp_pec)   vector("list", length(causes)) else NULL
+  cause_cindex_survM    <- if (comp_survM) vector("list", length(causes)) else NULL
+  cause_calib_measures  <- if (comp_calib) vector("list", length(causes)) else NULL
+  
+  names_idx <- paste0("cause_", causes)
+  if (!is.null(cause_scores))         names(cause_scores)         <- names_idx
+  if (!is.null(cause_ibs))            names(cause_ibs)            <- names_idx
+  if (!is.null(cause_auc))            names(cause_auc)            <- names_idx
+  if (!is.null(cause_cindex_pec))     names(cause_cindex_pec)     <- names_idx
+  if (!is.null(cause_cindex_survM))   names(cause_cindex_survM)   <- names_idx
+  if (!is.null(cause_calib_measures)) names(cause_calib_measures) <- names_idx
+
+  rr_metrics <- intersect(metrics, c("brier","auc"))
+  rr_summary <- intersect(summary, c("ibs","risks"))
+  use_Score  <- length(rr_metrics) > 0
   
   for (i in seq_along(causes)) {
     k <- causes[i]
@@ -330,100 +349,167 @@ score_from_cifs <- function(out, test, times, causes,
     k_name <- paste0("cif_cause_", k)
     
     preds_list <- setNames(list(M), k_name)
-    res[[i]] <- riskRegression::Score(object = preds_list,
+    
+    ## Riskregression for brier and auc
+    if (use_Score) {
+      sc <- riskRegression::Score(object = preds_list,
                                       formula   = f,
                                       data      = test,
-                                      metrics   = metrics,
-                                      summary   = summary,
+                                      metrics   = rr_metrics,
+                                      summary   = rr_summary,
                                       times     = times,
                                       cause     = k,
                                       cens.method = cens.method,
                                       cens.model  = cens.model,
                                       se.fit    = se.fit)
-    # Brier the lower the better
-    br  <- res[[i]]$Brier$score[model == k_name, Brier]
-    ibs <- res[[i]]$Brier$score[model == k_name, IBS] 
-    # AUCt the higher the better
-    auc <- res[[i]]$AUC$score[model == k_name, AUC]
-    
-    cause_scores[[i]] <- br
-    cause_ibs[[i]]    <- ibs
-    cause_auc[[i]]    <- auc
+      if (comp_brier) {
+        # Brier the lower the better
+        br  <- sc$Brier$score[model == k_name, Brier]
+        cause_scores[[i]] <- br
+      }
+      if (comp_ibs) {
+        # IBS
+        ibs <- sc$Brier$score[model == k_name, IBS] 
+        cause_ibs[[i]]    <- ibs
+      }
+      if (comp_auc) {
+        # AUCt the higher the better
+        auc <- sc$AUC$score[model == k_name, AUC]
+        cause_auc[[i]]    <- auc
+      }
+    }
     
     ## pec
     # https://github.com/cran/pec/blob/a3c0ab0f918aa6bf3e8b4025f58a8cb191a02787/src/cindex.c#L4
-    cidx_pec <- pec::cindex(
-      object     = preds_list,
-      formula    = f,
-      data       = test,
-      eval.times = times,
-      pred.times = times,
-      cause      = k,
-      cens.model = "marginal",
-      splitMethod = "noPlan", 
-      verbose = FALSE
-      
-    )
-    cause_cindex_pec[[i]] <- cidx_pec$AppCindex[[k_name]]
-
+    if (comp_pec) {
+      cidx_pec <- pec::cindex(
+        object     = preds_list,
+        formula    = f,
+        data       = test,
+        eval.times = times,
+        pred.times = times,
+        cause      = k,
+        cens.model = "marginal",
+        splitMethod = "noPlan", 
+        verbose = FALSE
+      )
+      cause_cindex_pec[[i]] <- cidx_pec$AppCindex[[k_name]]
+    }
+    
     ## survmetrics
     ## it does only take a 1d vector of time, event and pred. 
     ## evaluation is always done at max time by design. 
     ## if we want a C-index at each time point, we actually 
     ## need to do that outside of the function
-    cif_mat <- preds_list[[k_name]]
-    
-    cidx_survM <- lapply(seq_len(ncol(cif_mat)), function(j) {
-      predicted <- cif_mat[, j]
-  
-      CindexCR(
-        time      = test$time,
-        status    = test$event,
-        predicted = 1-predicted, ## needs 1-predicted...
-        Cause_int = k
-      )
-    })
-    
-    cidx_by_time <- sapply(cidx_survM, `[[`, "cindex")
-    eval_time <- sapply(cidx_survM, `[[`, "time_ev")
-  
-    cause_cindex_survM[[i]] <- list(cidx_by_time, eval_time)
+    if (comp_survM) {
+      cif_mat <- preds_list[[k_name]]
+      
+      cidx_survM <- lapply(seq_len(ncol(cif_mat)), function(j) {
+        predicted <- cif_mat[, j]
+        
+        CindexCR(
+          time      = test$time,
+          status    = test$event,
+          predicted = 1-predicted, ## needs 1-predicted...
+          Cause_int = k
+        )
+      })
+
+      cidx_by_time <- sapply(cidx_survM, `[[`, "cindex")
+      eval_time <- sapply(cidx_survM, `[[`, "time_ev")
+      
+      cause_cindex_survM[[i]] <- list(cidx_by_time, eval_time)
+    }
     
     ### Numerical measures of calibration to be comp. across folds...
     ### not computed by riskregression. 
-    cause_calib_measures[[i]] <- CalibrationPlot(predictions = cif_mat,
-                                 data = test, 
-                                 time = test$time, 
-                                 status = test$event, 
-                                 tau = times, 
-                                 cause = k, 
-                                 cens.code = 0,
-                                 predictions.type = "CIF", 
-                                 loess_smoothing = TRUE,
-                                 #method = "pseudovalues",
-                                 #method = "subdistribution",
-                                 #method = "quantiles",
-                                 bandwidth = NULL,
-                                 #quantiles = 10,
-                                 #n.knots = 5,
-                                 graph = FALSE)$calib.measures
-    
-    # create a data frame for all but na can occurr...
-    cause_calib_measures[[i]] <- do.call(
-      rbind,
-      Filter(Negate(is.null), cause_calib_measures[[i]])
-    )
+    if (comp_calib) {
+      cif_mat <- preds_list[[k_name]]
+      cm <- CalibrationPlot(predictions = cif_mat,
+                                   data = test, 
+                                   time = test$time, 
+                                   status = test$event, 
+                                   tau = times, 
+                                   cause = k, 
+                                   cens.code = cens.code,
+                                   predictions.type = "CIF", 
+                                   loess_smoothing = TRUE,
+                                   bandwidth = NULL,
+                                   graph = FALSE)$calib.measures
+      #browser()
+      # create a data frame for all but na can occurr...
+      cm <- do.call(
+        rbind,
+        Filter(Negate(is.null), cm)
+      )
+      cause_calib_measures[[i]] <- cm
+    }
   }
   
-  list(cause_bs = cause_scores, 
-       cause_ibs = cause_ibs, 
-       cause_auc = cause_auc, 
-       cause_cindex_pec = cause_cindex_pec, 
-       cause_cindex_survM = cause_cindex_survM, 
-       cause_calib_measures = cause_calib_measures)
+  out_list <- list()
+  if (comp_brier) out_list$cause_bs <- cause_scores
+  if (comp_ibs) out_list$cause_ibs <- cause_ibs
+  if (comp_auc) out_list$cause_auc <- cause_auc
+  if (comp_pec) out_list$cause_cindex_pec <- cause_cindex_pec
+  if (comp_survM) out_list$cause_cindex_survM <- cause_cindex_survM
+  if (comp_calib) out_list$cause_calib_measures <- cause_calib_measures
+  #browser()
+  out_list
 }
 
-
+### only for c-index pec
+score_from_rmlt <- function(rmlt, test, times, causes,
+                            time_col = "time", status_col = "event",
+                            metrics = c("cidx_pec"),
+                            cens.method = "ipcw", 
+                            cens.model = "km",
+                            cens.code = 0, 
+                            se.fit = FALSE) {
+  d <- dim(rmlt)
+  n <- d[1]
+  K <- d[2]
+  Tm <- d[3]
+  
+  f <- as.formula(sprintf("Hist(%s,%s) ~ 1", time_col, status_col))
+  
+  comp_pec     <- "cidx_pec"     %in% metrics
+  comp_survM   <- "cidx_survM"   %in% metrics
+  cause_cindex_pec      <- if (comp_pec)   vector("list", length(causes)) else NULL
+  cause_cindex_survM    <- if (comp_survM) vector("list", length(causes)) else NULL
+  
+  names_idx <- paste0("cause_", causes)
+  if (!is.null(cause_cindex_pec))     names(cause_cindex_pec)     <- names_idx
+  if (!is.null(cause_cindex_survM))   names(cause_cindex_survM)   <- names_idx
+   
+  for (i in seq_along(causes)) {
+    k <- causes[i]
+    pred_vec <- rmlt[, i]
+    k_name <- paste0("cause_", k)
+    #browser()
+    ## pec
+    # https://github.com/cran/pec/blob/a3c0ab0f918aa6bf3e8b4025f58a8cb191a02787/src/cindex.c#L4
+    if (comp_pec) {
+      pred_mat <- as.matrix(pred_vec)
+      colnames(pred_mat) <- paste0("times_", times)
+      
+      preds_list <- setNames(list(pred_mat), paste0("cause_", k))
+      
+      cidx_pec <- pec::cindex(
+        object      = preds_list,
+        formula     = f,
+        data        = test,
+        eval.times  = times,
+        cens.model  = "marginal",
+        splitMethod = "noPlan",
+        verbose     = FALSE
+      )
+      cause_cindex_pec[[i]] <- cidx_pec$AppCindex[[k_name]]
+    }
+  }
+  out_list <- list()
+  if (comp_pec) out_list$cause_cindex_pec <- cause_cindex_pec
+  out_list
+}
 ## Calculate the censoring probabilities
 ## Using prodlim
 ## Controlling for competing risks
@@ -480,14 +566,6 @@ censor.prob.KM.individual <- function(time, status, cens.code, predictions){
   
   return(tmp)
 }
-
-# Effective computation of trapezoidal rule for numerical integration 
-# of brier scores across time points of interes
-trapezoidal.integration <- function(x, y) {
-  if (length(x) != length(y)) stop("x and y must have the same length")
-  sum(diff(x) * (head(y, -1) + tail(y, -1)) / 2)
-}
-
 
 ### My own functions although we are using 
 ### well-established metrics for the benchmark. 
@@ -643,7 +721,8 @@ IntegratedBrierScore <- function(prediction_matrix,
 
 
 ### our own implementation for calibration
-# so we have multiple method options:
+# so we have multiple method options
+# Only used to compare pseudovals vs subdistribution
 CalibrationPlot2 <- function(model_name=NULL,
                             predictions, # any model CIF or S predictions
                             data,
@@ -700,7 +779,7 @@ CalibrationPlot2 <- function(model_name=NULL,
         "E50" = NA,
         "E90" = NA,
         "Emax" = NA,
-        "Root squared bias" = NA
+        "RSB" = NA
       )
       next
     }
@@ -872,7 +951,7 @@ CalibrationPlot2 <- function(model_name=NULL,
       E50  = suppressWarnings(unname(quantile(abs(error), 0.5, na.rm = TRUE))),
       E90  = suppressWarnings(unname(quantile(abs(error), 0.9, na.rm = TRUE))),
       Emax = max(abs(error), na.rm = TRUE),
-      Root.squared.bias = sqrt(mean(error^2, na.rm = TRUE))
+      RSB = sqrt(mean(error^2, na.rm = TRUE))
     )
     # Plot and Fit a LOESS smooth curve to the pseudo-values vs predicted CIFs
     if (graph == TRUE) {
