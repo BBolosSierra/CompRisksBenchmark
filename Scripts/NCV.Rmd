@@ -267,16 +267,18 @@ for (model in models) {
   # concatenate folds cifs results, to get the full prediction test
   all_cifs[[model]] <- abind::abind(all_cifs[[model]], 
                                     along = 1)
-  all_test_folds <- do.call(rbind, all_test)
+  
+  # we preselect horizon at 5 years:
+  horizon_idx <- c(5)
+  if (is.null(all_test_folds)) {
+    all_test_folds <- data.frame(do.call(rbind, all_test))
+    horizon <- times[horizon_idx]
+  }
+  
   ## calibration across all outer folds at once, 
   ## we could potentially do a calibration plot per fold, 
   ## but might be better a global calibration plot
   cause1 <- all_cifs[[model]][ , cause_idx, ]
-  #cause1 <- all_cifs[[model]][ , 1, ]
-  #cause2 <- all_cifs[[model]][ , 2, ]
-  
-  horizon_idx <- c(5)
-  horizon <- times[horizon_idx]
   
   # plotFrame <- CalibrationPlot2(model_name = model,
   #                              predictions = cause1[, horizon_idx],
@@ -300,7 +302,7 @@ for (model in models) {
                                time = all_test_folds$time,
                                status = all_test_folds$event,
                                tau = horizon,
-                               cause=1,
+                               cause=cause_idx,
                                cens.code=0,
                                loess_smoothing = TRUE,
                                predictions.type = "CIF",
@@ -310,8 +312,29 @@ for (model in models) {
 
   print(plotFrame$graphs)
   
+  
+  col_name <- paste0(
+    "cif_cause", cause_idx, "_", model, "_t",
+    round(horizon, 1)
+  )
+  all_test_folds[[col_name]] <- as.numeric(cause1[, horizon_idx])
 }
 
+
+predictor_cols <- paste0(
+  "cif_cause", cause_idx, "_", models, "_t", round(horizon, 1)
+)
+
+plotUtility <- ClinicalUtility(
+  data      = all_test_folds,
+  outcome   = "event",
+  ttoutcome = "time",
+  predictors = predictor_cols,
+  timepoint = horizon,
+  cmprsk    = TRUE
+)
+
+print(plotUtility)
 ```
 
 ```{r}
@@ -336,8 +359,14 @@ agg <- aggregate_out_of_sample(tab, metrics = c("cidx_pec"))
 plot_out_of_sample(agg, metrics = c("cidx_pec"),
                    cause = 1, plot_tau = TRUE)
 ```
-```{r}
-print(data.frame(agg[["cidx_pec"]]))
+```{r, echo=TRUE}
+a <- agg[["cidx_pec"]]
+a_long <- cbind(
+  a[c("model", "cause", "time")],
+  as.data.frame(a$x)
+)
+
+a_long
 ```
 
 ```{r}
