@@ -22,6 +22,7 @@ source("../R/registry.R")
 source("../R/model_FGR.R")
 source("../R/model_FGRP.R")
 source("../R/model_RSF.R")
+source("../R/model_csCPH.R")
 source("../R/nested_cv.R")
 source("../R/metrics.R")
 ```
@@ -65,6 +66,24 @@ create_nested_splits(
 ```{r}
 train1 <- as.data.frame(arrow::read_parquet("../BenchResults/METABRIC/outer_1/train.parquet"))
 test1  <- as.data.frame(arrow::read_parquet("../BenchResults/METABRIC/outer_1/test.parquet"))
+```
+
+
+Run the cause-specific COXPH
+
+```{r}
+mdl <- get_cr_model("csCPH")
+
+mdl$info()
+```
+
+```{r}
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/METABRIC",
+  model_key = "csCPH",
+  grid      = NULL,
+  seed      = 123
+)
 ```
 
 Run the Fine and grey model 
@@ -167,7 +186,7 @@ identical(fgr_1, rsf_1)
 data_root <- "../BenchResults"
 dataset   <- "METABRIC"
 
-models <- list("FGR", "RSF", "DeSurv")
+models <- list("csCPH", "FGR")
 outer_folds = 5
 
 res <- list()
@@ -176,6 +195,8 @@ res_rmlt <- list()
 all_cifs <- list()
 all_test <- list()
 all_rmlt <- list()
+
+all_test_folds <- NULL
 
 for (model in models) {
   fold_dir <- file.path(data_root, dataset, model)
