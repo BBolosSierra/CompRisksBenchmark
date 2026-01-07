@@ -15,7 +15,7 @@ register_cr_model(
     # causes
     y_event = as.integer(as.character(y_event))
     causes <- sort(unique(y_event[y_event != 0]))
-    
+
     dat <- data.frame(time = as.numeric(y_time), 
                       event = as.integer(y_event), 
                       x, check.names = FALSE)

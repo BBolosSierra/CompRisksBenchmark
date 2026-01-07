@@ -35,21 +35,24 @@ create_nested_splits <- function(df,
   # ids might be given or not
   if (!is.null(id_col)) {
     df$row_id <- df[[id_col]]
+    df[[id_col]] <- NULL
   } else {
     df$row_id <- seq_len(nrow(df))
-    id_col <- "row_id"
   }
   
   # get the features cols
-  core_cols <- c(time_col, event_col, id_col)
+  core_cols <- c("time", "event", "row_id") 
   feature_cols <- setdiff(names(df), core_cols)
-  
+
   # creating a list of results for python to see
   for_python <- list(
     version = 1,
     outer_folds = outer_folds,
     inner_folds = inner_folds,
-    features = feature_cols
+    features = feature_cols, 
+    time_col = "time",
+    event_col = "event",
+    row_id = "row_id"
   )
   
   jsonlite::write_json(for_python, file.path(out_dir, "manifest.json"), auto_unbox = TRUE, pretty = TRUE)

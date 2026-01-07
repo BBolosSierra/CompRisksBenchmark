@@ -661,12 +661,12 @@ score_from_cifs <- function(out, test, times, causes,
       if (comp_ibs) {
         # IBS
         ibs <- sc$Brier$score[model == k_name, IBS] 
-        cause_ibs[[i]]    <- ibs
+        cause_ibs[[i]] <- ibs
       }
       if (comp_auc) {
         # AUCt the higher the better
         auc <- sc$AUC$score[model == k_name, AUC]
-        cause_auc[[i]]    <- auc
+        cause_auc[[i]] <- auc
       }
     }
     

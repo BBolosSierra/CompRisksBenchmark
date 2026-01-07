@@ -1,0 +1,93 @@
+if (!requireNamespace("fastcmprsk", quietly = TRUE))
+  stop("Please install 'fastcmprsk'.")
+
+register_cr_model(
+  key = "FGRP",
+  
+  fit = function(x, y_time, y_event, args = list()) {
+    x <- as.data.frame(x)
+    y_time <- as.numeric(y_time)
+    y_event <- as.integer(as.character(y_event))
+    causes <- sort(unique(y_event[y_event != 0]))
+    
+    dat <- data.frame(time = y_time, event = y_event, x, check.names = FALSE)
+    covars <- setdiff(names(dat), c("time", "event"))
+    penalty          <- if (!is.null(args$penalty)) args$penalty else "LASSO"
+    standardize      <- if (!is.null(args$standardize)) args$standardize else TRUE
+    alpha            <- if (!is.null(args$alpha)) args$alpha else 0
+    lambda <- if (!is.null(args$lambda_seq)) {
+      as.numeric(args$lambda_seq)
+    } else {
+      stop("FGRP: lambda_seq must be provided by grid for nested CV (scalar).")
+    }
+    
+    fits <- lapply(causes, function(k) {
+      frm_k <- as.formula(
+        paste0(
+          "fastcmprsk::Crisk(time, event, cencode=0, failcode=", k, ") ~ ",
+          paste(covars, collapse = " + ")
+        )
+      )
+      # testing each lambda in list though cv 
+      fp <- fastcmprsk::fastCrrp(
+        formula          = frm_k,
+        data             = dat,
+        penalty          = penalty,
+        nlambda          = 1,
+        lambda           = lambda,
+        standardize      = standardize,
+        alpha            = alpha
+      )
+      # ordered data frame required by predict.fcrr()
+      df_ord <- dat[order(dat$time), , drop = FALSE]
+      
+      list(fp = fp, df = df_ord)
+    })
+
+    structure(list(causes = causes, fits = fits), class = c("cr_model_fgrp", "cr_model"))
+  },
+  
+  predict_cif = function(fit_obj, x_new, times) {
+    x_new <- as.data.frame(x_new)
+    times <- as.numeric(times)
+    
+    n <- nrow(x_new)
+    K <- length(fit_obj$causes)
+    out <- array(0, dim = c(n, K, length(times)))
+
+    for (k in seq_len(K)) {
+      browser()
+      fp  <- fit_obj$fits[[k]]$fp
+      df  <- fit_obj$fits[[k]]$df
+      
+      pr <- fastcmprsk::predict.fcrr(
+        fp,
+        newdata              = x_new,
+        getBootstrapVariance = FALSE,
+        type                 = "none"
+      )
+      
+      ## cannot calculate the cifs... we can 
+      ## 1) use lasso and remove variables
+      ## 2) fit an unpenalised one, but I do not think this is correct
+      ## 3) do it manually? i am not sure how atm
+    }
+    
+    #out
+  },
+  
+  info = function() list(
+    name = "Penalized Fine-Gray — fastcmprsk::fastCrrp (predict via predict.fcrr)",
+    supports = "CIF",
+    needs_tuning = TRUE,
+    default_grid = function() tibble::tibble(
+      penalty = "LASSO",
+      lambda_seq = exp(seq(log(1), log(1e-4), length.out = 50))
+    )
+  )
+)
+
+    
+    
+    
+    

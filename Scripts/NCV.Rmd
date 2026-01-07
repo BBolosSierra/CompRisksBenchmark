@@ -17,10 +17,10 @@ library(pseudo)
 ```
 
 ```{r}
-
 source("../R/utils.R")
 source("../R/registry.R")
 source("../R/model_FGR.R")
+source("../R/model_FGRP.R")
 source("../R/model_RSF.R")
 source("../R/nested_cv.R")
 source("../R/metrics.R")
@@ -83,6 +83,31 @@ nested_cv_from_bench(
   seed      = 123
 )
 ```
+
+
+Run penalised FGR
+
+```{r}
+mdl <- get_cr_model("FGRP")
+mdl$info()
+```
+```{r}
+
+lambda_seq <- exp(seq(log(1), log(1e-4), length.out = 30)) 
+
+grid_list <- list(
+  lambda_seq = lambda_seq,
+  penalty = "RIDGE"
+)
+
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/METABRIC",
+  model_key = "FGRP",
+  grid      = grid_list,
+  seed      = 123
+)
+```
+
 
 
 Run RSF
@@ -336,6 +361,7 @@ plotUtility <- ClinicalUtility(
 
 print(plotUtility)
 ```
+
 
 ```{r}
 tab <- summarize_out_of_sample(res, num_causes = 2, times)

@@ -266,7 +266,6 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
   outer_folds <- as.integer(man$outer_folds)
   inner_folds <- as.integer(man$inner_folds)
   feature_cols <- setdiff(man$features, "row_id")
-  
   # model info just as before
   mdl  <- get_cr_model(model_key)
   meta <- mdl$info()
@@ -308,7 +307,6 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
     
     rownames(train) <- as.character(train$row_id); train$row_id <- NULL
     rownames(test)  <- as.character(test$row_id);  test$row_id  <- NULL
-    
     # features matrix
     x_tr_full <- as.matrix(train[, feature_cols, drop = FALSE])
     x_tst     <- as.matrix(test[,  feature_cols, drop = FALSE])
@@ -316,7 +314,6 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
     set.seed(seed + v)
     
     if (!has_grid) {
-      #browser()
 
       fit  <- mdl$fit(x = x_tr_full, y_time = train$time, 
                       y_event = train$event, args = list())
@@ -328,12 +325,12 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
       #                   times = times,
       #                   fit_obj = fit, 
       #                   x_new = x_tst)
-      
+
       perf <- score_from_cifs(out = pred, 
                               test = test, 
                               times = times, 
                               causes = causes)
-      
+
       store_dir <- build_store_paths_r(out_dir,
                                        model = model_key, fold = v)
       
@@ -344,8 +341,8 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
                            model_key = model_key,
                            times = times, 
                            metrics = list(causes = fit$causes,
-                                          brier_scores = perf$cause_scores, 
-                                          ibs_scores = perf$cause_ibs)
+                                          cause_bs = perf$cause_bs, 
+                                          cause_ibs = perf$cause_ibs)
       )
       if (verbose) {
         cat("[outer", v, "] done (no tuning) \n")}
@@ -382,7 +379,7 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
           
           x_tr_in <- as.matrix(train_in[, feature_cols, drop = FALSE])
           x_va_in <- as.matrix(val_in[,   feature_cols, drop = FALSE])
-          
+
           # fit with the combination of hyper
           fit_in <- mdl$fit(x = x_tr_in, y_time = train_in$time, 
                             y_event = train_in$event, args = cfg)
@@ -458,7 +455,6 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
                           " cause:", k, "\n")}
         
       }
-      #browser()
       # save cifs
       store_dir <- build_store_paths_r(out_dir,
                                        model = model_key, fold = v)
@@ -479,8 +475,7 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
         times     = times, 
         best_cfg  = best_cfg,
         metrics = list(causes = causes,
-                       #brier_scores = perf$cause_scores, 
-                       ibs_scores = perf$cause_ibs))
+                       cause_ibs = perf$cause_ibs))
       
     }
   }
