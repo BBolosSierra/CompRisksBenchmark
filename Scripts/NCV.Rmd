@@ -127,8 +127,6 @@ nested_cv_from_bench(
 )
 ```
 
-
-
 Run RSF
 
 ```{r}

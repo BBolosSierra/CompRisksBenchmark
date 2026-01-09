@@ -1,3 +1,4 @@
+import sys
 import argparse
 import json
 from pathlib import Path
@@ -10,9 +11,26 @@ import matplotlib.pyplot as plt
 
 from classes import ODESurvMultiple
 
+import os
+os.environ["OMP_NUM_THREADS"] = "1"
+os.environ["MKL_NUM_THREADS"] = "1"
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
+os.environ["VECLIB_MAXIMUM_THREADS"] = "1"
+os.environ["NUMEXPR_NUM_THREADS"] = "1"
+
 torch.backends.cudnn.deterministic = True
 torch.backends.cudnn.benchmark = False
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+import rpy2.robjects as ro
+from rpy2.robjects import numpy2ri
+from rpy2.robjects.conversion import localconverter
+from rpy2.rinterface_lib import callbacks
+callbacks.consolewrite_print = lambda x: None
+callbacks.consolewrite_warnerror = lambda x: None
+callbacks.consolewrite_print = sys.stdout.write
+callbacks.consolewrite_warnerror = sys.stderr.write
+
 
 def load_manifest_times(data_dir: Path):
     man = json.loads((data_dir / "manifest.json").read_text())
@@ -82,6 +100,42 @@ def _make_loaders(x_tr, t_tr, e_tr, x_va=None, t_va=None, e_va=None, batch_size=
     va_loader = DataLoader(ds_va, batch_size=batch_size, shuffle=False, pin_memory=(DEVICE.type=="cuda"))
     return tr_loader, va_loader
 
+
+ro.r('source("../R/ibs_function.R")')
+rg_ibs = ro.r['ibs_from_r']
+
+def compute_ibs_from_r(t_va, e_va, cif_va_r, times_abs, causes):
+    # to calculate the IBS from R in python for hyperparameter selection
+    # not stright forward computation. 
+    # we need though the same IBS as in R to do a fair comparison...
+
+    # this might avoid extra copies
+    cifF = np.asfortranarray(cif_va_r, dtype=np.float64)
+
+    with localconverter(ro.default_converter +
+                        numpy2ri.converter):
+        r_out    = ro.conversion.py2rpy(cifF)
+        r_times  = ro.conversion.py2rpy(times_abs.astype(np.float64))
+        r_causes = ro.conversion.py2rpy(causes.astype(np.int32))
+        r_e_va   = ro.conversion.py2rpy(e_va.astype(np.int32))
+        r_t_va   = ro.conversion.py2rpy(t_va.astype(np.float64))
+
+    res = rg_ibs(out = r_out, e_va = r_e_va, t_va = r_t_va, 
+                    times = r_times, causes = r_causes, 
+                    time_col = "time", status_col= "event", quiet = True, debug = True, log_file = "ibs_debug.log")
+    
+    if hasattr(res, "names") and res.names is not None and "ibs" in list(res.names):
+        r_ibs_mat = res.rx2("ibs")
+    else:
+        r_ibs_mat = res 
+    
+    # convert R matrix -> numpy array
+    with localconverter(ro.default_converter + numpy2ri.converter):
+        ibs = ro.conversion.rpy2py(r_ibs_mat)
+
+    return np.asarray(ibs, dtype=float)
+
+# for memory we chunck
 @torch.no_grad()
 def _predict_cif_chunked(model, X_scaled, times_norm, t_chunk=64):
     N, T = X_scaled.shape[0], times_norm.shape[0]
@@ -99,6 +153,7 @@ def _predict_cif_chunked(model, X_scaled, times_norm, t_chunk=64):
         out[:, j:j2, :] = cif_flat.view(N, j2 - j, out.shape[2]).cpu().numpy()
     return out
 
+# for when hyperparameter tunning is based on its internal loss
 def _fit_inner(x_tr, t_tr, e_tr, x_va, t_va, e_va, cfg, max_epochs, patience):
     scaler = StandardScaler().fit(x_tr)
     xs_tr = scaler.transform(x_tr).astype(np.float32)
@@ -141,9 +196,63 @@ def _fit_inner(x_tr, t_tr, e_tr, x_va, t_va, e_va, cfg, max_epochs, patience):
 
     return best_val
 
+# for when hyperparameter tunning is based on IBS from riskregression
+def _fit_inner2(x_tr, t_tr, e_tr,
+               x_va, t_va, e_va,
+               cfg, times_abs, causes,
+               max_epochs, patience):
 
-def _refit_and_export(x_tr, t_tr, e_tr, x_te, t_te, e_te, te_idx, times_abs, best_cfg, out_dir, max_epochs, patience, seed):
-    rng = np.random.default_rng(seed)
+    scaler = StandardScaler().fit(x_tr)
+    xs_tr = scaler.transform(x_tr).astype(np.float32)
+    xs_va = scaler.transform(x_va).astype(np.float32)
+
+    tmax = float(np.max(t_tr))
+    tt_tr = (t_tr / tmax).astype(np.float32)
+    tt_va = (t_va / tmax).astype(np.float32)
+    times_norm = (times_abs / tmax).astype(np.float32)
+
+    tr_loader, va_loader = _make_loaders(xs_tr, tt_tr, e_tr,
+                                         xs_va, tt_va, e_va,
+                                         batch_size=cfg["batch_size"])
+
+    model = ODESurvMultiple(
+        cfg["lr"], xs_tr.shape[1], cfg["hidden_dim"],
+        _count_risks(e_tr), **cfg.get("extra", {})
+    ).to(DEVICE)
+
+    model.optimize(tr_loader, n_epochs=max_epochs,
+                   logging_freq=1, data_loader_val=None,
+                   max_wait=patience)
+    model.eval()
+
+    cif_va = _predict_cif_chunked(
+        model, xs_va, times_norm,
+        t_chunk=cfg.get("t_chunk", 64)
+    )  # shape (Nval, T, K)
+
+    # rearrange to n × K × T for r
+    cif_va_r = np.transpose(cif_va, (0, 2, 1))
+
+    #print("[IBS] calling R…")
+    ibs_per_cause = compute_ibs_from_r(
+        t_va, e_va, cif_va_r, times_abs, causes
+    )
+    # per cause we take the last ibs 
+    # which is brier score integrated over all time points
+    ibs_per_cause = ibs_per_cause[:,-1]
+    #print(f"[IBS] R returned  IBS={ibs_per_cause}")
+
+    return ibs_per_cause
+
+
+def _refit_and_export(
+    x_tr, t_tr, e_tr,
+    x_te, t_te, e_te,
+    te_idx, times_abs,
+    best_cfg, out_dir,
+    max_epochs, patience, seed,
+    cause_of_interest=1,
+):
     torch.manual_seed(seed)
     np.random.seed(seed)
 
@@ -154,6 +263,8 @@ def _refit_and_export(x_tr, t_tr, e_tr, x_te, t_te, e_te, te_idx, times_abs, bes
     tmax = float(np.max(t_tr))
     tt_tr = (t_tr / tmax).astype(np.float32)
     times_norm = (times_abs / tmax).astype(np.float32)
+
+    best_cfg = best_cfg[cause_of_interest]
 
     tr_loader, _ = _make_loaders(xs_tr, tt_tr, e_tr, batch_size=best_cfg["batch_size"])
 
@@ -202,11 +313,13 @@ def _refit_and_export(x_tr, t_tr, e_tr, x_te, t_te, e_te, te_idx, times_abs, bes
         "scaler_mean": scaler.mean_.astype(float).tolist(),
         "scaler_scale": scaler.scale_.astype(float).tolist(),
         "best_cfg": best_cfg,
+        "cause_of_interest": int(cause_of_interest),
         "seed": int(seed),
     }
     (out_dir / "meta.json").write_text(json.dumps(meta, indent=2))
     torch.save(model.state_dict(), out_dir / "model.pt")
 
+# when the hyperparaameter is based on the loss value
 def run_fold(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root: Path,
              dataset: str, model: str, seed_base: int, max_epochs: int, patience: int) -> Path:
     # Load outer data
@@ -222,6 +335,7 @@ def run_fold(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root:
     x_te, t_te, e_te = outer["x_te"], outer["t_te"], outer["e_te"]
 
     te_idx = outer["te_idx"]
+    causes = np.unique(e_tr[e_tr != 0])
 
     # Hyperparameter grid
     HP_GRID = [
@@ -241,11 +355,16 @@ def run_fold(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root:
             torch.manual_seed(s); np.random.seed(s)
             tr_idx = np.asarray(sp["train"], dtype=int)
             va_idx = np.asarray(sp["val"], dtype=int)
-            best_val = _fit_inner(
+            best_val = _fit_inner2(
+                x_tr[tr_idx], t_tr[tr_idx], e_tr[tr_idx],
+                x_tr[va_idx], t_tr[va_idx], e_tr[va_idx],
+                cfg, times_abs = times_abs, causes=causes, max_epochs=max_epochs, patience=patience
+            )
+            '''best_val = _fit_inner(
                 x_tr[tr_idx], t_tr[tr_idx], e_tr[tr_idx],
                 x_tr[va_idx], t_tr[va_idx], e_tr[va_idx],
                 cfg, max_epochs=max_epochs, patience=patience
-            )
+            )'''
             vals.append(best_val)
             if DEVICE.type == "cuda":
                 torch.cuda.empty_cache()
@@ -263,6 +382,103 @@ def run_fold(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root:
     _refit_and_export(x_tr, t_tr, e_tr, x_te, t_te, e_te, te_idx, times_abs, best_cfg, out_dir, max_epochs, patience, s_refit)
     return out_dir
 
+# adapting the run fold to IBS hyperparameter selection
+# mirroring the nested_cv.R 
+def run_fold2(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root: Path,
+             dataset: str, model: str, seed_base: int, max_epochs: int, patience: int,
+             cause_of_interest: int) -> Path:
+    # Load outer data
+    # First pass to infer features if not provided in manifest
+    tmp = pd.read_parquet(data_dir / f"outer_{v}" / "train.parquet")
+    feature_cols = _infer_feature_cols(man, tmp)
+
+    outer = load_outer_fold(data_dir, v, feature_cols)
+    tr_df = outer["tr_df"]
+    inner = build_inner_splits(outer["fold_dir"], tr_df["row_id"].astype(str).to_numpy())
+
+    x_tr, t_tr, e_tr = outer["x_tr"], outer["t_tr"], outer["e_tr"]
+    x_te, t_te, e_te = outer["x_te"], outer["t_te"], outer["e_te"]
+
+    te_idx = outer["te_idx"]
+    causes = np.unique(e_tr[e_tr != 0])
+    causes = np.asarray(causes, dtype=int)
+    K = len(causes)
+    F = len(inner)
+    # Hyperparameter grid
+    HP_GRID = [
+        {"hidden_dim": 32,  "lr": 3e-4,  "batch_size": 128, "extra": {}},
+        {"hidden_dim": 32,  "lr": 1e-3,  "batch_size": 128, "extra": {}},
+        {"hidden_dim": 64,  "lr": 3e-4,  "batch_size": 128, "extra": {}},
+        {"hidden_dim": 64,  "lr": 1e-3,  "batch_size": 128, "extra": {}},
+        {"hidden_dim": 128, "lr": 3e-4,  "batch_size": 128, "extra": {}},
+        {"hidden_dim": 128, "lr": 1e-3,  "batch_size": 128, "extra": {}},   
+    ]
+    G = len(HP_GRID)
+
+    # cfg_mat[cause, fold and grid ] = last ibs for that cause of that inner fold
+    cfg_mat = np.full((K, F, G), np.nan, dtype=float)
+
+    for gi, cfg in enumerate(HP_GRID):
+        for fi, sp in enumerate(inner):
+            s = seed_base + 1000*v + fi
+            torch.manual_seed(s); np.random.seed(s)
+
+            tr_idx = np.asarray(sp["train"], dtype=int)
+            va_idx = np.asarray(sp["val"], dtype=int)
+
+            ibs_out = _fit_inner2(
+                x_tr[tr_idx], t_tr[tr_idx], e_tr[tr_idx],
+                x_tr[va_idx], t_tr[va_idx], e_tr[va_idx],
+                cfg, times_abs = times_abs, causes=causes, max_epochs=max_epochs, patience=patience
+            )
+            '''best_val = _fit_inner(
+                x_tr[tr_idx], t_tr[tr_idx], e_tr[tr_idx],
+                x_tr[va_idx], t_tr[va_idx], e_tr[va_idx],
+                cfg, max_epochs=max_epochs, patience=patience
+            )'''
+            # store the ibs 
+            cfg_mat[:, fi, gi] = ibs_out
+
+            if DEVICE.type == "cuda":
+                torch.cuda.empty_cache()
+        # store
+        #scores.append({"cfg": cfg, "mean_val": float(np.nanmean(vals)), "std_val": float(np.nanstd(vals))})
+    
+    # average ibs across, separated per cause 
+    cfg_av = np.nanmean(cfg_mat, axis=1)
+
+    # best grid per cause
+    best_idx = np.nanargmin(cfg_av, axis=1)
+    
+    best_cfg_by_cause = {}
+    for ci, k in enumerate(causes):
+        cfg = dict(HP_GRID[int(best_idx[ci])])
+        cfg["t_chunk"] = 64
+        best_cfg_by_cause[int(k)] = cfg
+    
+    out_dir = build_store_paths(out_root, dataset, model, v)
+    selection_payload = {
+        "causes": [int(k) for k in causes],
+        "HP_GRID": HP_GRID,
+        "cfg_av": cfg_av.tolist(),
+        "best_idx": best_idx.tolist(),
+        "best_cfg_by_cause": best_cfg_by_cause
+    }
+    (out_dir / "selection.json").write_text(json.dumps(selection_payload, indent=2))
+
+    s_refit = seed_base + 777*v
+
+    #_refit_and_export(x_tr, t_tr, e_tr, x_te, t_te, e_te, te_idx, times_abs, best_cfg, out_dir, max_epochs, patience, s_refit)
+    _refit_and_export(
+        x_tr, t_tr, e_tr,
+        x_te, t_te, e_te,
+        te_idx, times_abs, best_cfg_by_cause,
+        out_dir, max_epochs, patience, s_refit, 
+        cause_of_interest)
+    
+    return out_dir
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data_dir", type=str, default="../BenchResults/METABRIC")
@@ -270,6 +486,7 @@ def main():
     ap.add_argument("--outer_folds", type=int, default=None, help="override; else read from manifest.json")
     ap.add_argument("--model", type=str, default="DeSurv")
     ap.add_argument("--dataset", type=str, default="METABRIC")
+    ap.add_argument("--cause_of_interest", type=int, default=1)
     ap.add_argument("--seed", type=int, default=123)
     ap.add_argument("--max_epochs", type=int, default=300)
     ap.add_argument("--patience", type=int, default=20)
@@ -290,10 +507,10 @@ def main():
     if training:
         paths = []
         for v in range(1, V + 1):
-            p = run_fold(
+            p = run_fold2(
                 v=v, man=man, times_abs=times, data_dir=data_dir, out_root=out_root,
                 dataset=args.dataset, model=args.model, seed_base=args.seed,
-                max_epochs=args.max_epochs, patience=args.patience
+                max_epochs=args.max_epochs, patience=args.patience, cause_of_interest = args.cause_of_interest
             )
             paths.append(p)
     else:

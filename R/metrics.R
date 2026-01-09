@@ -638,7 +638,6 @@ score_from_cifs <- function(out, test, times, causes,
     M <- out[, k, , drop = FALSE]
     dim(M) <- c(n, Tm)  # n × T
     k_name <- paste0("cif_cause_", k)
-    
     preds_list <- setNames(list(M), k_name)
     
     ## Riskregression for brier and auc
