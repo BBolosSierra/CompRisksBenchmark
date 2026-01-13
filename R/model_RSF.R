@@ -63,6 +63,7 @@ register_cr_model(
     for (k in seq_len(K)) {
       # matrix n x ntimes for cause k
       cif_mat <- pr$cif[ , , k, drop = FALSE]
+      #browser()
       cif_mat <- as.matrix(cif_mat[,,1])
       for (i in seq_len(n)) {
         # we can approximate it to times?

@@ -47,6 +47,7 @@ register_cr_model(
       pj <- riskRegression::predictRisk(fit_obj$fits[[j]], 
                                         newdata = x_new,
                                         times = times)
+      #browser()
       out[, j, ] <- as.matrix(pj)
     }
     # cifs

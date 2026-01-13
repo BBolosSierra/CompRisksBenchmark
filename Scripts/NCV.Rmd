@@ -14,6 +14,7 @@ library(tibble)
 library(data.table)
 library(ggplot2)
 library(pseudo)
+library(BART)
 ```
 
 ```{r}
@@ -104,7 +105,7 @@ nested_cv_from_bench(
 ```
 
 
-Run penalised FGR
+Run penalized FGR
 
 ```{r}
 mdl <- get_cr_model("FGRP")
@@ -126,6 +127,39 @@ nested_cv_from_bench(
   seed      = 123
 )
 ```
+
+Run BART
+
+
+```{r}
+
+xtrain = train1[!names(train1) %in% c("row_id", "time", "event")]
+xtest = test1[!names(test1) %in% c("row_id", "time", "event")]
+
+bart1 <- crisk2.bart(x.train = xtrain, 
+                     times = train1$time,   # needed if ytrain is not provided
+                     delta = train1$event, # needed if ytrain is not provided
+                     x.test = xtest, 
+                     sparse = FALSE,          # set equal TRUE for variable selection 
+                     type = 'pbart',
+                     ntree = 30, numcut = 18,
+                     ndpost = 200, nskip = 200, keepevery = 15, 
+                     )
+```
+
+
+```{r}
+n.times <- length(bart1$times)
+# Select 5 random individuals
+set.seed(10)
+aux <- sample(seq_len(nrow(test1)), size = 5)
+
+for(i in aux) {
+  plot(bart1$yhat.test[ , (i-1)*n.times + 1], type = "l")
+}
+```
+
+... what does this mean... 
 
 Run RSF
 
@@ -184,7 +218,7 @@ identical(fgr_1, rsf_1)
 data_root <- "../BenchResults"
 dataset   <- "METABRIC"
 
-models <- list("csCPH", "FGR")
+models <- list("FGR", "RSF", "DeSurv", "FGRP", "csCPH")
 outer_folds = 5
 
 res <- list()
@@ -390,6 +424,15 @@ agg <- aggregate_out_of_sample(tab, metrics = c("bs","ibs","auc","cidx_pec","cid
 plot_out_of_sample(agg, metrics = c("bs", "ibs", "auc", "cidx_pec", "cidx_survM", "ICI", "E50", "E90", "Emax", "RSB"),
                    cause = 1, plot_tau = TRUE)
 ```
+```{r}
+a <- agg[["bs"]]
+a_long <- cbind(
+  a[c("model", "cause", "time")],
+  as.data.frame(a$x)
+)
+
+a_long[(a_long["time"] == 60.1 & a_long["cause"] == 1),]
+```
 
 
 ```{r}
@@ -404,6 +447,8 @@ agg <- aggregate_out_of_sample(tab, metrics = c("cidx_pec"))
 plot_out_of_sample(agg, metrics = c("cidx_pec"),
                    cause = 1, plot_tau = TRUE)
 ```
+
+
 ```{r, echo=TRUE}
 a <- agg[["cidx_pec"]]
 a_long <- cbind(
@@ -411,7 +456,7 @@ a_long <- cbind(
   as.data.frame(a$x)
 )
 
-a_long
+a_long[a_long["cause"] == 1,]
 ```
 
 ```{r}
@@ -436,10 +481,9 @@ for (i in seq_len(outer_folds)) {
 
 }
 
-
 ```
 
-
+###################################################### END METABRIC
 
 ### Synthetic data from DeepHit
 

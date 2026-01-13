@@ -38,10 +38,8 @@ register_cr_model(
         standardize      = standardize,
         alpha            = alpha
       )
-      # ordered data frame required by predict.fcrr()
-      df_ord <- dat[order(dat$time), , drop = FALSE]
       
-      list(fp = fp, df = df_ord)
+      list(fp = fp)
     })
 
     structure(list(causes = causes, fits = fits), class = c("cr_model_fgrp", "cr_model"))
@@ -56,24 +54,55 @@ register_cr_model(
     out <- array(0, dim = c(n, K, length(times)))
 
     for (k in seq_len(K)) {
-      browser()
-      fp  <- fit_obj$fits[[k]]$fp
-      df  <- fit_obj$fits[[k]]$df
-      
-      pr <- fastcmprsk::predict.fcrr(
-        fp,
-        newdata              = x_new,
-        getBootstrapVariance = FALSE,
-        type                 = "none"
-      )
-      
-      ## cannot calculate the cifs... we can 
+      #browser()
+      ## fastcmprsk does not calculate the cifs... 
       ## 1) use lasso and remove variables
       ## 2) fit an unpenalised one, but I do not think this is correct
-      ## 3) do it manually? i am not sure how atm
-    }
+      ## 3) do it manually? 
+      
+      # just as in cmprsk package 1 - exp(-H(t)) where H(t) is the estimated 
+      # cumulative subdistribution hazard
+      
+      fp  <- fit_obj$fits[[k]]$fp
+      df  <- x_new
+      
+      X <- df[!names(df) %in% c("time", "event", "row_id")]
+      X <- as.matrix(X)
+      
+      beta  <- as.vector(fp[["coef"]]) 
+      bfitj <- fp[["breslowJump"]][[2]] 
+      tt    <- as.vector(fp[["uftime"]])
+      
+      # print(ncol(X) == length(beta))
+      # print(length(tt) == length(bfitj))
+      
+      # baseline
+      H0 <- cumsum(bfitj) 
+      
+      # just for the times that we want
+      H0_times <- stats::approx(
+        x = tt,
+        y = H0,
+        xout = times,
+        method = "constant",
+        f = 0,
+        rule = 2
+      )$y
+      
+      # lp
+      eta <- drop(X %*% beta) 
+      # hazards
+      lhat <- as.matrix(H0_times) %*% t(exp(eta))
+      # cif
+      cif <- t(1 - exp(-lhat))
+      
+      #cif_df <- data.frame(t(cif))
+      #colnames(cif_df) <- tt
+      
+      out[, k, ] <- cif
     
-    #out
+    }
+    out
   },
   
   info = function() list(
