@@ -124,14 +124,6 @@ nested_cv <- function(df, model_key,
           # predict cif
           cif_in <- mdl$predict_cif(fit_in, x_new = x_tst_in, times = times)
           
-          # check with the ibs which is the best combination of grids...
-          # perf_in <- metric_fn(time = test_in$time, 
-          #                      event = test_in$event, 
-          #                      cif = cif_in, 
-          #                      times = times,
-          #                      fit_obj = fit_in, 
-          #                      x_new = x_tst_in)
-          
           # evaluate on ibs 
           perf_in <- score_from_cifs(out = cif_in, 
                                 test = test_in, 
@@ -139,6 +131,7 @@ nested_cv <- function(df, model_key,
                                 causes = fit_in$causes)
           
           cat("Evaluate Inner folds: ", j, "\n")
+          
           #browser()
           for (ci in seq_along(causes)) {
             k <- causes[ci]
@@ -149,6 +142,7 @@ nested_cv <- function(df, model_key,
           }
         }
         inner_vals
+        browser()
       # }, 
       # future.seed = TRUE, 
       # future.packages = c("survival", "riskRegression", "data.table"))
@@ -317,15 +311,9 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
 
       fit  <- mdl$fit(x = x_tr_full, y_time = train$time, 
                       y_event = train$event, args = list())
+      
       pred <- mdl$predict_cif(fit, x_tst, times)
       
-      # perf <- metric_fn(time = test$time, 
-      #                   event = test$event, 
-      #                   cif = pred, 
-      #                   times = times,
-      #                   fit_obj = fit, 
-      #                   x_new = x_tst)
-
       perf <- score_from_cifs(out = pred, 
                               test = test, 
                               times = times, 
@@ -336,7 +324,7 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
       
       save_cif_r(store_dir, cif = pred, times = times,
                  row_ids = rownames(test), causes = causes)
-      
+
       results[[v]] <- list(fold = v, 
                            model_key = model_key,
                            times = times, 
@@ -383,7 +371,6 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
           # fit with the combination of hyper
           fit_in <- mdl$fit(x = x_tr_in, y_time = train_in$time, 
                             y_event = train_in$event, args = cfg)
-          
           # predict cif
           cif_in <- mdl$predict_cif(fit_in, x_new = x_va_in, times = times)
           
@@ -392,7 +379,7 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
                                      test = val_in, 
                                      times = times, 
                                      causes = causes)
-          
+          #browser()
           for (ci in seq_along(causes)) {
             k <- causes[ci]
             # save the last ibs value per cause
@@ -429,25 +416,52 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
                          SIMPLIFY = FALSE)
       
       fits_by_cause <- vector("list", ncause)
+      
       pred <- array(NA_real_, dim = c(nrow(x_tst), ncause, length(times)))
+      pred1 <- array(NA_real_, dim = c(nrow(x_tst), ncause, length(times)))
+      pred2 <- array(NA_real_, dim = c(nrow(x_tst), ncause, length(times)))
       
       # refit with the outer train and predict on the outer test with the best config 
-      # the best config may vary per cause... ?
+      # the best config may vary per cause... 
       for (ci in seq_along(causes)) {
+        #browser()
         k <- causes[ci]
         cfg_i <- best_cfg[[paste0("cause_", k)]]
         
+        # however this fits again both of the causes with the cfg_i
         fit_i  <- mdl$fit(x = x_tr_full,
                           y_time  = train$time,
                           y_event = train$event,
                           args    = cfg_i)
         
-        fits_by_cause[[ci]] <- fit_i
+        # at the moment, although we have sometimes the best config A for cause 1 and 
+        # best config B for cause 2. We are in fact fitting the cause 1 with both configs
+        # and the same with cause 2. That is ok, some models like cause-specififc CPH can be
+        # modelled per cause, some other are joint models though. We can keep it as it is
         
+        #fits_by_cause[[ci]] <- fit_i
         pred_i <- mdl$predict_cif(fit_i, x_new = x_tst, times = times)
         
-        # prediction by cause
+        # these does not work with the predict function. 
+        #fits_by_cause[[ci]] <- fit_i[[ci]]
+        #pred_i <- mdl$predict_cif(fit_i[[ci]], x_new = x_tst, times = times)
+
+  
+        # prediction by cause 
+        # the element pred[, 1, ] will contain the cif per cause 1
+        # based on the best cause 1 hyperparameters
+        # the element pred[, 2, ] will contain the cif per cause 2
+        # based on the best cause 2 hyperparameters
         pred[, ci, ] <- pred_i[, ci, ]
+        
+        # we are not using this at the moment:
+        # contain the cif for both causes
+        # based on the best cause 1 hyperparameters
+        if (ci == 1) pred1 <- pred_i
+        # contain the cif for both causes
+        # based on the best cause 2 hyperparameters
+        if (ci == 2) pred2 <- pred_i
+
         
         if (verbose) {cat("[outer", v, "] best cfg idx:", best_idx[paste0("cause_", k)], 
                           " avg.score (across inner folds):", 
@@ -458,7 +472,7 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
       # save cifs
       store_dir <- build_store_paths_r(out_dir,
                                        model = model_key, fold = v)
-      
+      # using best configs at the moment
       save_cif_r(store_dir, cif = pred, times = times,
                  row_ids = rownames(test), causes = causes)
       
@@ -467,7 +481,7 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
                               test   = test,
                               times  = times,
                               causes = causes)
-      
+      #browser()
       # save results of the outer
       results[[v]] <- list(
         fold      = v, 
