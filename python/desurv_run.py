@@ -244,8 +244,72 @@ def _fit_inner2(x_tr, t_tr, e_tr,
 
     return ibs_per_cause
 
+def _refit_and_export(x_tr, t_tr, e_tr, x_te, t_te, e_te, te_idx, times_abs, best_cfg, out_dir, max_epochs, patience, seed):
+    rng = np.random.default_rng(seed)
+    torch.manual_seed(seed)
+    np.random.seed(seed)
 
-def _refit_and_export(
+    scaler = StandardScaler().fit(x_tr)
+    xs_tr = scaler.transform(x_tr).astype(np.float32)
+    xs_te = scaler.transform(x_te).astype(np.float32)
+
+    tmax = float(np.max(t_tr))
+    tt_tr = (t_tr / tmax).astype(np.float32)
+    times_norm = (times_abs / tmax).astype(np.float32)
+
+    tr_loader, _ = _make_loaders(xs_tr, tt_tr, e_tr, batch_size=best_cfg["batch_size"])
+
+    model = ODESurvMultiple(
+        best_cfg["lr"],
+        xs_tr.shape[1],
+        best_cfg["hidden_dim"],
+        _count_risks(e_tr),
+        **best_cfg.get("extra", {})
+    ).to(DEVICE)
+
+    model.optimize(tr_loader, n_epochs=max_epochs, logging_freq=1, data_loader_val=None, max_wait=patience)
+    model.eval()
+
+    cif = _predict_cif_chunked(model, xs_te, times_norm, t_chunk=best_cfg.get("t_chunk", 64))  # (N, T, K)
+    N, T, K = cif.shape
+
+    ii = np.repeat(np.arange(N), T*K) 
+    jj = np.tile(np.repeat(np.arange(T), K), N)
+    kk = np.tile(np.arange(1, K+1, dtype=int), N*T)
+
+    #rows = np.repeat(np.arange(N, dtype=int), T*K)
+    #t_rep = np.tile(np.repeat(times_abs, K), N)
+    #k_rep = np.tile(np.arange(1, K+1, dtype=int), N*T)
+    #val = cif.reshape(-1)
+
+    df_cif = pd.DataFrame({
+            "row_id": te_idx[ii], 
+            "time":   times_abs[jj],
+            "cause":  kk,
+            "cif":    cif.reshape(-1)
+            })
+    
+    df_out = pd.DataFrame({
+        "row_id": te_idx,
+        "time":   t_te.astype(float),
+        "event":  e_te.astype(int),
+    })
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    df_cif.to_parquet(out_dir / "cif.parquet", index=False)
+    df_out.to_parquet(out_dir / "test_outcomes.parquet", index=False)
+
+    meta = {
+        "tmax": tmax,
+        "scaler_mean": scaler.mean_.astype(float).tolist(),
+        "scaler_scale": scaler.scale_.astype(float).tolist(),
+        "best_cfg": best_cfg,
+        "seed": int(seed),
+    }
+    (out_dir / "meta.json").write_text(json.dumps(meta, indent=2))
+    torch.save(model.state_dict(), out_dir / "model.pt")
+
+def _refit_and_export2(
     x_tr, t_tr, e_tr,
     x_te, t_te, e_te,
     te_idx, times_abs,
@@ -355,16 +419,11 @@ def run_fold(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root:
             torch.manual_seed(s); np.random.seed(s)
             tr_idx = np.asarray(sp["train"], dtype=int)
             va_idx = np.asarray(sp["val"], dtype=int)
-            best_val = _fit_inner2(
-                x_tr[tr_idx], t_tr[tr_idx], e_tr[tr_idx],
-                x_tr[va_idx], t_tr[va_idx], e_tr[va_idx],
-                cfg, times_abs = times_abs, causes=causes, max_epochs=max_epochs, patience=patience
-            )
-            '''best_val = _fit_inner(
+            best_val = _fit_inner(
                 x_tr[tr_idx], t_tr[tr_idx], e_tr[tr_idx],
                 x_tr[va_idx], t_tr[va_idx], e_tr[va_idx],
                 cfg, max_epochs=max_epochs, patience=patience
-            )'''
+            )
             vals.append(best_val)
             if DEVICE.type == "cuda":
                 torch.cuda.empty_cache()
@@ -379,7 +438,9 @@ def run_fold(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root:
     (out_dir / "selection.json").write_text(json.dumps({"scores": scores, "best_cfg": best_cfg}, indent=2))
 
     s_refit = seed_base + 777*v
-    _refit_and_export(x_tr, t_tr, e_tr, x_te, t_te, e_te, te_idx, times_abs, best_cfg, out_dir, max_epochs, patience, s_refit)
+    _refit_and_export(x_tr, t_tr, e_tr, x_te, t_te, 
+                      e_te, te_idx, times_abs, best_cfg, 
+                      out_dir, max_epochs, patience, s_refit)
     return out_dir
 
 # adapting the run fold to IBS hyperparameter selection
@@ -431,11 +492,6 @@ def run_fold2(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root
                 x_tr[va_idx], t_tr[va_idx], e_tr[va_idx],
                 cfg, times_abs = times_abs, causes=causes, max_epochs=max_epochs, patience=patience
             )
-            '''best_val = _fit_inner(
-                x_tr[tr_idx], t_tr[tr_idx], e_tr[tr_idx],
-                x_tr[va_idx], t_tr[va_idx], e_tr[va_idx],
-                cfg, max_epochs=max_epochs, patience=patience
-            )'''
             # store the ibs 
             cfg_mat[:, fi, gi] = ibs_out
 
@@ -469,7 +525,7 @@ def run_fold2(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root
     s_refit = seed_base + 777*v
 
     #_refit_and_export(x_tr, t_tr, e_tr, x_te, t_te, e_te, te_idx, times_abs, best_cfg, out_dir, max_epochs, patience, s_refit)
-    _refit_and_export(
+    _refit_and_export2(
         x_tr, t_tr, e_tr,
         x_te, t_te, e_te,
         te_idx, times_abs, best_cfg_by_cause,
@@ -507,11 +563,18 @@ def main():
     if training:
         paths = []
         for v in range(1, V + 1):
+            # best hyperparameters based on IBS
             p = run_fold2(
                 v=v, man=man, times_abs=times, data_dir=data_dir, out_root=out_root,
                 dataset=args.dataset, model=args.model, seed_base=args.seed,
                 max_epochs=args.max_epochs, patience=args.patience, cause_of_interest = args.cause_of_interest
             )
+            # best hyperparameters based on their loss 
+            '''p = run_fold(
+                v=v, man=man, times_abs=times, data_dir=data_dir, out_root=out_root,
+                dataset=args.dataset, model=args.model, seed_base=args.seed,
+                max_epochs=args.max_epochs, patience=args.patience
+            )'''
             paths.append(p)
     else:
         # Plot random curves when no training is set 
