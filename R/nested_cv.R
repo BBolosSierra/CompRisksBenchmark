@@ -1,12 +1,4 @@
 ### Nested cross-validation function
-## df data frame with time, event and covariates
-## model_key character name of registered model 
-## grid data frame with hyper parameter grid
-## V number of outer folds
-## J number of inner folds
-## seed
-## metric_fn function that gives a score 
-## maybe add parallelization
 
 source("~/WORK/Benchmark/R/utils.R")
 
@@ -110,7 +102,7 @@ nested_cv <- function(df, model_key,
           split_j  <- inner$splits[[j]]
           train_in <- rsample::analysis(split_j)
           test_in  <- rsample::assessment(split_j)
-          
+
           x_tr_in <- train_in[, !(names(train_in) %in% c("time","event")), drop = FALSE]
           x_tst_in <- test_in[, !(names(test_in) %in% c("time","event")), drop = FALSE]
           
@@ -142,7 +134,7 @@ nested_cv <- function(df, model_key,
           }
         }
         inner_vals
-        browser()
+        #browser()
       # }, 
       # future.seed = TRUE, 
       # future.packages = c("survival", "riskRegression", "data.table"))
@@ -216,13 +208,6 @@ nested_cv <- function(df, model_key,
                               times  = times,
                               causes = causes)
       
-      # perf <- metric_fn(time = test$time, 
-      #                   event = y_tst_event, 
-      #                   cif   = pred, 
-      #                   times = times,
-      #                   fit_obj = fit_obj, 
-      #                   x_new = x_tst)
-      
       # save results
       results[[v]] <- list(
         fold      = v, 
@@ -246,15 +231,19 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
                                  model_key,
                                  grid = NULL,
                                  seed = 123,
-                                 verbose = TRUE) {
+                                 verbose = TRUE,
+                                 impute_method = "median_mode") {
   
   # get all json info 
   manifest_path <- file.path(out_dir, "manifest.json")
   times_path    <- file.path(out_dir, "times.json")
+  schema_path   <- file.path(out_dir, "data_types.json")
   
   man   <- jsonlite::fromJSON(manifest_path, simplifyVector = TRUE)
   times <- as.numeric(jsonlite::fromJSON(times_path, simplifyVector = TRUE))
   times <- sort(unique(times))
+  
+  schema <- jsonlite::fromJSON(schema_path, simplifyVector = TRUE)
   
   # get the folds
   outer_folds <- as.integer(man$outer_folds)
@@ -290,10 +279,12 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
     fold_dir <- file.path(out_dir, sprintf("outer_%d", v))
     tr_path  <- file.path(fold_dir, "train.parquet")
     te_path  <- file.path(fold_dir, "test.parquet")
-    
-    train <- as.data.frame(arrow::read_parquet(tr_path))
-    test  <- as.data.frame(arrow::read_parquet(te_path))
 
+    train <- apply_data_types(as.data.frame(arrow::read_parquet(tr_path)),
+                              schema = schema)
+    test  <- apply_data_types(as.data.frame(arrow::read_parquet(te_path)),
+                              schema = schema)
+    
     causes <- sort(unique(train$event[train$event != 0]))
     
     if (!("row_id" %in% names(train)) || !("row_id" %in% names(test)))
@@ -301,22 +292,55 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
     
     rownames(train) <- as.character(train$row_id); train$row_id <- NULL
     rownames(test)  <- as.character(test$row_id);  test$row_id  <- NULL
+    
     # features matrix
-    x_tr_full <- as.matrix(train[, feature_cols, drop = FALSE])
-    x_tst     <- as.matrix(test[,  feature_cols, drop = FALSE])
+    #x_tr_full <- as.matrix(train[, feature_cols, drop = FALSE])
+    #x_tst     <- as.matrix(test[,  feature_cols, drop = FALSE])
     
     set.seed(seed + v)
     
     if (!has_grid) {
+      
+      #fit  <- mdl$fit(x = x_tr_full, y_time = train$time, y_event = train$event, args = list())
+      #pred <- mdl$predict_cif(fit, x_tst, times)
+      
+      # impute if needed
+      imp_outer <- impute_split(
+        train = train,
+        test  = test,
+        feature_cols = feature_cols,
+        method = impute_method,
+        seed = seed + 1000L + v
+      )
+      
+      cif_list <- vector("list", imp_outer$m)
+      
+      for (k in seq_len(imp_outer$m)) {
+        tr_k <- imp_outer$imputations[[k]]$train
+        te_k <- imp_outer$imputations[[k]]$test
+        
+        dm <- remake_X(tr_k, te_k, feature_cols)
+        
+        x_tr_full <- dm$x_train
+        x_tst     <- dm$x_new
+        
+        #x_tr_full <- as.matrix(tr_k[, feature_cols, drop = FALSE])
+        #x_tst     <- as.matrix(te_k[, feature_cols, drop = FALSE])
 
-      fit  <- mdl$fit(x = x_tr_full, y_time = train$time, 
-                      y_event = train$event, args = list())
+        fit  <- mdl$fit(x = x_tr_full,
+                        y_time  = tr_k$time,
+                        y_event = tr_k$event,
+                        args    = list())
+        
+        cif_list[[k]] <- mdl$predict_cif(fit, x_tst, times)
+      }
       
-      pred <- mdl$predict_cif(fit, x_tst, times)
-      
-      perf <- score_from_cifs(out = pred, 
-                              test = test, 
-                              times = times, 
+      # pool the cifs by computing mean...
+      pred <- pool_cifs_mean(cif_list)
+
+      perf <- score_from_cifs(out = pred,
+                              test = test,
+                              times = times,
                               causes = causes)
 
       store_dir <- build_store_paths_r(out_dir,
@@ -338,7 +362,6 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
       # when hyperpatameters are needed 
     } else {
       inner_dir <- file.path(fold_dir, "inner")
-      
       inner_dirs <- if (dir.exists(inner_dir)) {
         dd <- list.dirs(inner_dir, recursive = FALSE, full.names = TRUE)
         dd[grepl("fold_[0-9]+$", basename(dd))]
@@ -365,32 +388,66 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
           train_in <- train[tr_ids, , drop = FALSE]
           val_in   <- train[va_ids, , drop = FALSE]
           
-          x_tr_in <- as.matrix(train_in[, feature_cols, drop = FALSE])
-          x_va_in <- as.matrix(val_in[,   feature_cols, drop = FALSE])
+          #x_tr_in <- as.matrix(train_in[, feature_cols, drop = FALSE])
+          #x_va_in <- as.matrix(val_in[,   feature_cols, drop = FALSE])
 
-          # fit with the combination of hyper
-          fit_in <- mdl$fit(x = x_tr_in, y_time = train_in$time, 
-                            y_event = train_in$event, args = cfg)
-          # predict cif
-          cif_in <- mdl$predict_cif(fit_in, x_new = x_va_in, times = times)
           
+          # fit with the combination of hyper
+          #fit_in <- mdl$fit(x = x_tr_in, y_time = train_in$time, y_event = train_in$event, args = cfg)
+          # predict cif
+          #cif_in <- mdl$predict_cif(fit_in, x_new = x_va_in, times = times)
+          
+          imp_inner <- impute_split(
+            train = train_in,
+            test  = val_in,
+            feature_cols = feature_cols,
+            method = impute_method,
+            seed = seed + 2000L + v*100L + j
+          )
+          
+          cif_list <- vector("list", imp_inner$m)
+          
+          for (k in seq_len(imp_inner$m)) {
+            tr_k <- imp_inner$imputations[[k]]$train
+            va_k <- imp_inner$imputations[[k]]$test
+            
+            dm <- remake_X(tr_k, va_k, feature_cols)
+            
+            x_tr_in <- dm$x_train
+            x_va_in <- dm$x_new
+            
+            #x_tr_in <- as.matrix(tr_k[, feature_cols, drop = FALSE])
+            #x_va_in <- as.matrix(va_k[, feature_cols, drop = FALSE])
+
+            fit_in <- mdl$fit(x = x_tr_in,
+                              y_time  = tr_k$time,
+                              y_event = tr_k$event,
+                              args    = cfg)
+            
+            cif_list[[k]] <- mdl$predict_cif(fit_in, x_new = x_va_in, times = times)
+          }
+          
+          cif_in <- pool_cifs_mean(cif_list)
+
           # compute metric
           perf_in <- score_from_cifs(out = cif_in, 
                                      test = val_in, 
                                      times = times, 
                                      causes = causes)
-          #browser()
+          
           for (ci in seq_along(causes)) {
-            k <- causes[ci]
+            kk <- causes[ci]
             # save the last ibs value per cause
-            ibs_k <- perf_in$cause_ibs[[k]]
+            ibs_k <- perf_in$cause_ibs[[kk]]
             # save the last ibs, which is the one across all times
-            inner_vals[ci, j] <- tail(perf_in$cause_ibs[[k]], 1)
+            inner_vals[ci, j] <- tail(ibs_k, 1)
           }
         }
         inner_vals 
       })
       
+      ### AFTER TUNNING 
+      ### Outer test fit with best hyperparameters:
       ncause <- length(causes)
       nfolds <- inner_folds
       ngrids <- length(grid_list)
@@ -415,38 +472,66 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
                          best_idx,
                          SIMPLIFY = FALSE)
       
-      fits_by_cause <- vector("list", ncause)
+      # impute too
+      imp_outer <- impute_split(
+        train = train,
+        test  = test,
+        feature_cols = feature_cols,
+        method = impute_method,
+        seed = seed + 3000L + v
+      )
       
-      pred <- array(NA_real_, dim = c(nrow(x_tst), ncause, length(times)))
-      pred1 <- array(NA_real_, dim = c(nrow(x_tst), ncause, length(times)))
-      pred2 <- array(NA_real_, dim = c(nrow(x_tst), ncause, length(times)))
+      #fits_by_cause <- vector("list", ncause)
+      
+      
+      pred <- array(NA_real_, dim = c(nrow(test), ncause, length(times)))
+      pred1 <- array(NA_real_, dim = c(nrow(test), ncause, length(times)))
+      pred2 <- array(NA_real_, dim = c(nrow(test), ncause, length(times)))
       
       # refit with the outer train and predict on the outer test with the best config 
       # the best config may vary per cause... 
       for (ci in seq_along(causes)) {
         #browser()
-        k <- causes[ci]
-        cfg_i <- best_cfg[[paste0("cause_", k)]]
-        
-        # however this fits again both of the causes with the cfg_i
-        fit_i  <- mdl$fit(x = x_tr_full,
-                          y_time  = train$time,
-                          y_event = train$event,
-                          args    = cfg_i)
+        kk <- causes[ci]
+        cfg_i <- best_cfg[[paste0("cause_", kk)]]
         
         # at the moment, although we have sometimes the best config A for cause 1 and 
         # best config B for cause 2. We are in fact fitting the cause 1 with both configs
         # and the same with cause 2. That is ok, some models like cause-specififc CPH can be
         # modelled per cause, some other are joint models though. We can keep it as it is
         
-        #fits_by_cause[[ci]] <- fit_i
-        pred_i <- mdl$predict_cif(fit_i, x_new = x_tst, times = times)
+        # fit_i  <- mdl$fit(x = x_tr_full,
+        #                   y_time  = train$time,
+        #                   y_event = train$event,
+        #                   args    = cfg_i)
         
-        # these does not work with the predict function. 
-        #fits_by_cause[[ci]] <- fit_i[[ci]]
-        #pred_i <- mdl$predict_cif(fit_i[[ci]], x_new = x_tst, times = times)
-
+        # pred_i <- mdl$predict_cif(fit_i, x_new = x_tst, times = times)
+        
+        
+        cif_list <- vector("list", imp_outer$m)
+        
+        for (mii in seq_len(imp_outer$m)) {
+          tr_k <- imp_outer$imputations[[mii]]$train
+          te_k <- imp_outer$imputations[[mii]]$test
+          
+          dm <- remake_X(tr_k, te_k, feature_cols)
+          
+          x_tr_full <- dm$x_train
+          x_tst     <- dm$x_new
+          
+          #x_tr_full <- as.matrix(tr_k[, feature_cols, drop = FALSE])
+          #x_tst     <- as.matrix(te_k[, feature_cols, drop = FALSE])
+          
+          fit_i <- mdl$fit(x = x_tr_full,
+                           y_time  = tr_k$time,
+                           y_event = tr_k$event,
+                           args    = cfg_i)
   
+          cif_list[[mii]] <- mdl$predict_cif(fit_i, x_new = x_tst, times = times)
+        }
+        
+        pred_i <- pool_cifs_mean(cif_list)
+        
         # prediction by cause 
         # the element pred[, 1, ] will contain the cif per cause 1
         # based on the best cause 1 hyperparameters
@@ -463,10 +548,10 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
         if (ci == 2) pred2 <- pred_i
 
         
-        if (verbose) {cat("[outer", v, "] best cfg idx:", best_idx[paste0("cause_", k)], 
+        if (verbose) {cat("[outer", v, "] best cfg idx:", best_idx[paste0("cause_", kk)], 
                           " avg.score (across inner folds):", 
-                          sprintf("%.6f", cfg_av[paste0("cause_", k), paste0("cfg_", best_idx[paste0("cause_", k)])]), 
-                          " cause:", k, "\n")}
+                          sprintf("%.6f", cfg_av[paste0("cause_", kk), paste0("cfg_", best_idx[paste0("cause_", kk)])]), 
+                          " cause:", kk, "\n")}
         
       }
       # save cifs

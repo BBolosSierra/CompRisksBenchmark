@@ -10,11 +10,49 @@ prepare_data <- function(df, time_col, event_col) {
   nm[nm == event_col] <- "event"
   names(df) <- nm
   
-  df$time  <- as.numeric(df$time)
-  df$event <- as.integer(df$event)
+  min_time <- suppressWarnings(min(df$time, na.rm = TRUE))
+  if (is.finite(min_time) && min_time == 0) {
+    df$time <- df$time + 0.01
+  }
   
   # Sort by time maybe not necessary 
   df[order(df$time), , drop = FALSE]
+}
+
+infer_data_types <- function(df, feature_cols,
+                               core_cols = c("time","event","row_id")) {
+  types <- setNames(vector("list", length(core_cols) + length(feature_cols)),
+                    c(core_cols, feature_cols))
+  
+  types[["time"]]   <- "numeric"
+  types[["event"]]  <- "integer"
+  types[["row_id"]] <- "character"
+  
+  for (cn in feature_cols) {
+    if (!cn %in% names(df)) next
+    x <- df[[cn]]
+    
+    if (is.logical(x)) {
+      types[[cn]] <- "logical"
+    } else if (is.factor(x)) {
+      types[[cn]] <- "factor"
+    } else if (is.character(x)) {
+      types[[cn]] <- "character"
+    } else if (is.integer(x)) {
+      types[[cn]] <- "integer"
+    } else if (is.numeric(x)) {
+      types[[cn]] <- "numeric"
+    } else {
+      types[[cn]] <- "character"
+    }
+  }
+  
+  list(
+    version = 1L,
+    core_cols = core_cols,
+    feature_cols = feature_cols,
+    types = as.list(types)
+  )
 }
 
 create_nested_splits <- function(df, 
@@ -29,7 +67,6 @@ create_nested_splits <- function(df,
   
   if (!dir.exists(out_dir)) dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
   
-
   df <- prepare_data(df=df, time_col=time_col, event_col=event_col)
 
   # ids might be given or not
@@ -44,6 +81,10 @@ create_nested_splits <- function(df,
   core_cols <- c("time", "event", "row_id") 
   feature_cols <- setdiff(names(df), core_cols)
 
+  # store data types...
+  schema <- infer_data_types(df, feature_cols = feature_cols, core_cols = core_cols)
+  jsonlite::write_json(schema, file.path(out_dir, "data_types.json"), auto_unbox = TRUE, pretty = TRUE)
+
   # creating a list of results for python to see
   for_python <- list(
     version = 1,
@@ -57,7 +98,7 @@ create_nested_splits <- function(df,
   
   jsonlite::write_json(for_python, file.path(out_dir, "manifest.json"), auto_unbox = TRUE, pretty = TRUE)
   jsonlite::write_json(times, file.path(out_dir, "times.json"), auto_unbox = TRUE)
-  
+
   set.seed(seed)
   
   # running the stratification on outer splits 
@@ -107,8 +148,147 @@ create_nested_splits <- function(df,
   invisible(TRUE)
 }
   
+apply_data_types <- function(df, schema) {
+  out <- df
+  types <- schema$types
   
+  if ("time" %in% names(out))   out$time  <- as.numeric(out$time)
+  if ("event" %in% names(out))  out$event <- as.integer(out$event)
+  if ("row_id" %in% names(out)) out$row_id <- as.character(out$row_id)
   
+  for (cn in names(types)) {
+    if (!cn %in% names(out)) next
+    if (cn %in% c("time","event","row_id")) next
+    
+    typ <- types[[cn]]
+    if (typ == "numeric")      out[[cn]] <- as.numeric(out[[cn]])
+    else if (typ == "integer") out[[cn]] <- as.integer(out[[cn]])
+    else if (typ == "logical") out[[cn]] <- as.logical(out[[cn]])
+    else if (typ == "factor")  out[[cn]] <- as.factor(out[[cn]]) 
+    else                       out[[cn]] <- as.character(out[[cn]])
+  }
+  out
+}
+
+
+## detect missing values in the given fold data
+split_detect_NA <- function(train, test, cols) {
+  anyNA(train[, cols, drop = FALSE]) || anyNA(test[, cols, drop = FALSE])
+}
+  
+mode_value <- function(x) {
+  x <- x[!is.na(x)]
+  if (!length(x)) return(NA)
+  tab <- table(x)
+  names(tab)[which.max(tab)]
+}
+
+impute_median_mode_single <- function(train, test, feature_cols) {
+  
+  tr <- train
+  ts <- test
+  
+  for (feat in feature_cols) {
+    f <- tr[[feat]]
+    # numeric/integer. We compute the median from train, and apply to train and test
+    if (is.numeric(f) || is.integer(f)) {
+      med <- stats::median(f, na.rm = TRUE)
+      # if all NAs then fallback, we can use a different partition seed for the data
+      if (is.na(med)) med <- NA
+      
+      tr[[feat]][is.na(tr[[feat]])] <- med
+      ts[[feat]][is.na(ts[[feat]])] <- med
+      next
+    }
+    # logical then the training mode
+    if (is.factor(f) || is.logical(f)) {
+      fill <- mode_value(f)
+      if (is.na(fill)) fill <- NA
+      
+      tr[[feat]][is.na(tr[[feat]])] <- fill
+      ts[[feat]][is.na(ts[[feat]])] <- fill
+      next
+    }
+    
+  }
+  list(train = tr, test = ts)
+}
+
+impute_split <- function(train, test, feature_cols,
+                         method = c("none", "median_mode"),
+                         m = 1,
+                         seed = 1) {
+  method <- match.arg(method)
+  
+  if (!split_detect_NA(train, test, feature_cols) || method == "none") {
+    return(list(m = 1L, imputations = list(list(train = train, test = test))))
+  }
+  
+  if (method == "median_mode") {
+    imp <- impute_median_mode_single(train = train, test = test, feature_cols = feature_cols)
+    return(list(m = 1L, imputations = list(list(train = imp$train, test = imp$test))))
+  }
+  
+  stop("Unsupported method: ", method)
+}
+
+## compute the average of cifs across imputations
+## i think this is correct, but need to double check
+pool_cifs_mean <- function(cif_list) {
+  m <- length(cif_list)
+  pooled <- cif_list[[1]]
+  if (m > 1) {
+    for (i in 2:m) pooled <- pooled + cif_list[[i]]
+  }
+  pooled / m
+}
+
+# as model.matrix would do, expanding factors, and building a numeric matrix
+remake_X <- function(train_df, new_df, feature_cols) {
+  tr <- train_df[, feature_cols, drop = FALSE]
+  nw <- new_df[,  feature_cols, drop = FALSE]
+  
+  fcols <- names(tr)[vapply(tr, is.factor, logical(1))]
+  for (cn in fcols) nw[[cn]] <- factor(nw[[cn]], levels = levels(tr[[cn]]))
+  
+  # numeric design matrices and droppping the intercept
+  X_tr <- stats::model.matrix(~ ., data = tr)[, -1, drop = FALSE]  
+  X_nw <- stats::model.matrix(~ ., data = nw)[, -1, drop = FALSE]
+  
+  # changing thinfs like "/" or space by "."
+  colnames(X_tr) <- make.names(colnames(X_tr), unique = TRUE)
+  colnames(X_nw) <- make.names(colnames(X_nw), unique = TRUE)
+  
+  miss <- setdiff(colnames(X_tr), colnames(X_nw))
+  if (length(miss)) {
+    X_nw <- cbind(X_nw, matrix(0, nrow(X_nw), length(miss),
+                               dimnames = list(NULL, miss)))
+  }
+  X_nw <- X_nw[, colnames(X_tr), drop = FALSE]
+  
+  # keep vars that have variability
+  # it happens that a column has all the same value in some splits
+  # then we need to remove, otherwise models fail
+  # singularity problem
+  keep_var <- apply(X_tr, 2, function(z) stats::sd(z) > 0)
+  if (any(!keep_var)) {
+    X_tr <- X_tr[, keep_var, drop = FALSE]
+    X_nw <- X_nw[, keep_var, drop = FALSE]
+  }
+  # enforce full column rank (kills remaining singularities)
+  if (ncol(X_tr) > 0) {
+    q <- qr(X_tr)
+    piv <- q$pivot[seq_len(q$rank)]
+    X_tr <- X_tr[, piv, drop = FALSE]
+    X_nw <- X_nw[, colnames(X_tr), drop = FALSE]
+  }
+  
+  storage.mode(X_tr) <- "double"
+  storage.mode(X_nw) <- "double"
+  
+  list(x_train = X_tr, x_new = X_nw)
+}
+
 
 ## this is like DeepHit 
 sim_cmprks <- function(n=30000, 

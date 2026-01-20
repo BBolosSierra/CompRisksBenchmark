@@ -185,7 +185,9 @@ for(i in aux) {
 ```{r}
 bart1$times
 ```
-
+ Round it before bart. 
+ or remove it and focus on ther models. 
+ 
 ```{r}
 cif_pred <- matrix(bart1$cif.test.mean, nrow = nrow(test1), byrow = TRUE)
 ```
@@ -477,7 +479,6 @@ agg <- aggregate_out_of_sample(tab, metrics = c("cidx_pec"))
 plot_out_of_sample(agg, metrics = c("cidx_pec"),
                    cause = 1, plot_tau = TRUE)
 ```
-
 
 ```{r, echo=TRUE}
 a <- agg[["cidx_pec"]]
