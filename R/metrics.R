@@ -289,6 +289,7 @@ ClinicalUtility <- function(data,
   return(results)
 }
 
+
 ### our own implementation for calibration
 ## Method is based on pseudovalues
 ## Smoothing can be done via:

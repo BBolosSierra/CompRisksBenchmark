@@ -10,6 +10,9 @@ prepare_data <- function(df, time_col, event_col) {
   nm[nm == event_col] <- "event"
   names(df) <- nm
   
+  # we can add this minimum value if minimum time is 0, 
+  # that is to avoid some metrics not working due to 
+  # requirement of min time being > 0. 
   min_time <- suppressWarnings(min(df$time, na.rm = TRUE))
   if (is.finite(min_time) && min_time == 0) {
     df$time <- df$time + 0.01
