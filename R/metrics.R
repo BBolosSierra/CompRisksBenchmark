@@ -245,48 +245,117 @@ ClinicalUtility <- function(data,
         legendwidth <- c(legendwidth, 1)
         legendpattern <- c(legendpattern, 2)
       }
-    } else {
+    } #else {
       # PLOTTING NET BENEFIT IF REQUESTED
       # initialize the legend label, color, and width using the standard specs of the none and all lines
-      legendlabel <- c("None", "All")
-      legendcolor <- c(17, 8)
-      legendwidth <- c(2, 2)
-      legendpattern <- c(1, 1)
-      
-      # getting maximum net benefit
-      ymax <- max(nb[names(nb) != "threshold"], na.rm = TRUE)
-      
-      # inializing new benfit plot with treat all option
-      plot(x = nb$threshold, y = nb$all, type = "l", col = 8, lwd = 2, xlim = c(xstart, xstop), ylim = c(ymin, ymax), xlab = "Threshold probability", ylab = "Net benefit")
-      # adding treat none option
-      lines(x = nb$threshold, y = nb$none, lwd = 2)
-      # PLOTTING net benefit FOR EACH PREDICTOR
-      for (m in 1:pred.n) {
-        if (smooth == TRUE) {
-          lines(nb$threshold, data.matrix(nb[paste(predictors[m], "_sm", sep = "")]), col = m, lty = 2)
-        } else {
-          lines(nb$threshold, data.matrix(nb[predictors[m]]), col = m, lty = 2)
-        }
-        # adding each model to the legend
-        legendlabel <- c(legendlabel, predictors[m])
-        legendcolor <- c(legendcolor, m)
-        legendwidth <- c(legendwidth, 1)
-        legendpattern <- c(legendpattern, 2)
-      }
-    }
-    # then add the legend
-    legend("topright", legendlabel, cex = 0.8, col = legendcolor, lwd = legendwidth, lty = legendpattern)
+    #   legendlabel <- c("None", "All")
+    #   legendcolor <- c(17, 8)
+    #   legendwidth <- c(2, 2)
+    #   legendpattern <- c(1, 1)
+    #   
+    #   # getting maximum net benefit
+    #   ymax <- max(nb[names(nb) != "threshold"], na.rm = TRUE)
+    #   
+    #   # inializing new benfit plot with treat all option
+    #   plot(x = nb$threshold, y = nb$all, type = "l", col = 8, lwd = 2, xlim = c(xstart, xstop), ylim = c(ymin, ymax), xlab = "Threshold probability", ylab = "Net benefit")
+    #   # adding treat none option
+    #   lines(x = nb$threshold, y = nb$none, lwd = 2)
+    #   # PLOTTING net benefit FOR EACH PREDICTOR
+    #   for (m in 1:pred.n) {
+    #     if (smooth == TRUE) {
+    #       lines(nb$threshold, data.matrix(nb[paste(predictors[m], "_sm", sep = "")]), col = m, lty = 2)
+    #     } else {
+    #       lines(nb$threshold, data.matrix(nb[predictors[m]]), col = m, lty = 2)
+    #     }
+    #     # adding each model to the legend
+    #     legendlabel <- c(legendlabel, predictors[m])
+    #     legendcolor <- c(legendcolor, m)
+    #     legendwidth <- c(legendwidth, 1)
+    #     legendpattern <- c(legendpattern, 2)
+    #   }
+    # }
+    # # then add the legend
+    # legend("topright", legendlabel, cex = 0.8, col = legendcolor, lwd = legendwidth, lty = legendpattern)
   }
   
   # RETURNING RESULTS
   results <- list()
   results$N <- N
-  results$predictors <- data.frame(cbind(predictors, harm, probability))
-  names(results$predictors) <- c("predictor", "harm.applied", "probability")
+  results$predictors <- data.frame(predictor = predictors,
+                                   harm.applied = harm,
+                                   probability = probability,
+                                   stringsAsFactors = FALSE)
   results$interventions.avoided.per <- interventionper
   results$net.benefit <- nb
   results$interventions.avoided <- interv
+  
+  # ggplot objects (instead of base)
+  if (graph) {
+    if (intervention) {
+      results$plot <- plot_dca_gg(
+        nb = interv,
+        predictors = predictors,
+        ylab = paste("Net reduction in interventions per", interventionper, "patients"),
+        ymin = ymin
+      )
+    } else {
+      results$plot <- plot_dca_gg(
+        nb = nb,
+        predictors = predictors,
+        ylab = "Net benefit",
+        ymin = ymin
+      )
+    }
+  }
+  
   return(results)
+}
+
+### Make clinical utility plot a bit prettier
+plot_dca_gg <- function(nb, predictors,
+                        ylab = "Net benefit",
+                        ymin = NULL,
+                        palette = "Dark 3") {
+  stopifnot(requireNamespace("ggplot2", quietly = TRUE))
+  stopifnot(requireNamespace("dplyr", quietly = TRUE))
+  stopifnot(requireNamespace("tidyr", quietly = TRUE))
+  stopifnot(requireNamespace("scales", quietly = TRUE))
+  
+  predictors <- as.character(predictors)
+  
+  df <- nb |>
+    dplyr::select(threshold, dplyr::all_of(c("all", "none", predictors))) |>
+    tidyr::pivot_longer(-threshold, names_to = "model_raw", values_to = "y") |>
+    dplyr::mutate(
+      model = dplyr::case_when(
+        model_raw == "none" ~ "Treat none",
+        model_raw == "all"  ~ "Treat all",
+        TRUE ~ model_raw
+      ),
+      model = factor(model, levels = c("Treat none", "Treat all", predictors))
+    )
+  
+  cols_models <- stats::setNames(grDevices::hcl.colors(length(predictors), palette), predictors)
+  col_map <- c("Treat none" = "black", "Treat all" = "grey40", cols_models)
+  
+  lty_map <- c("Treat none" = "solid", "Treat all" = "solid",
+               stats::setNames(rep("solid", length(predictors)), predictors))
+  
+  p <- ggplot2::ggplot(df, ggplot2::aes(threshold, y, color = model, linetype = model)) +
+    ggplot2::geom_hline(yintercept = 0, color = "grey70", linewidth = 0.6) +
+    ggplot2::geom_line(linewidth = 0.9, na.rm = TRUE) +
+    ggplot2::scale_x_continuous(labels = scales::percent_format(accuracy = 1)) +
+    ggplot2::scale_color_manual(values = col_map) +
+    ggplot2::scale_linetype_manual(values = lty_map) +
+    ggplot2::theme_bw(base_size = 11) +
+    ggplot2::theme(
+      legend.position = "bottom",
+      legend.title = ggplot2::element_blank()
+    ) +
+    ggplot2::labs(x = "Threshold probability", y = ylab)
+  
+  if (!is.null(ymin)) p <- p + ggplot2::coord_cartesian(ylim = c(ymin, NA))
+  p
 }
 
 

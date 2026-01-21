@@ -232,7 +232,10 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
                                  grid = NULL,
                                  seed = 123,
                                  verbose = TRUE,
-                                 impute_method = "median_mode") {
+                                 impute_method = "median_mode",
+                                 m = 1, # mice
+                                 maxit = 100, # mice
+                                 drop_cols_after_impute = NULL) {
   
   # get all json info 
   manifest_path <- file.path(out_dir, "manifest.json")
@@ -243,12 +246,14 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
   times <- as.numeric(jsonlite::fromJSON(times_path, simplifyVector = TRUE))
   times <- sort(unique(times))
   
+  # contains the data types
   schema <- jsonlite::fromJSON(schema_path, simplifyVector = TRUE)
   
   # get the folds
   outer_folds <- as.integer(man$outer_folds)
   inner_folds <- as.integer(man$inner_folds)
   feature_cols <- setdiff(man$features, "row_id")
+  
   # model info just as before
   mdl  <- get_cr_model(model_key)
   meta <- mdl$info()
@@ -303,15 +308,20 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
       
       #fit  <- mdl$fit(x = x_tr_full, y_time = train$time, y_event = train$event, args = list())
       #pred <- mdl$predict_cif(fit, x_tst, times)
-      
       # impute if needed
+      # detects if missings values are present and then it imputes them
       imp_outer <- impute_split(
         train = train,
         test  = test,
         feature_cols = feature_cols,
+        drop_cols_after_impute = drop_cols_after_impute,
         method = impute_method,
+        m = m, 
+        maxit = maxit,
         seed = seed + 1000L + v
       )
+      
+      feature_cols <- feature_cols[!feature_cols %in% drop_cols_after_impute]
       
       cif_list <- vector("list", imp_outer$m)
       
@@ -401,9 +411,14 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
             train = train_in,
             test  = val_in,
             feature_cols = feature_cols,
+            drop_cols_after_impute = drop_cols_after_impute,
             method = impute_method,
+            m = m, 
+            maxit = maxit,
             seed = seed + 2000L + v*100L + j
           )
+          
+          feature_cols <- feature_cols[!feature_cols %in% drop_cols_after_impute]
           
           cif_list <- vector("list", imp_inner$m)
           
@@ -477,12 +492,16 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
         train = train,
         test  = test,
         feature_cols = feature_cols,
+        drop_cols_after_impute = drop_cols_after_impute,
         method = impute_method,
+        m = m, 
+        maxit = maxit,
         seed = seed + 3000L + v
       )
       
-      #fits_by_cause <- vector("list", ncause)
+      feature_cols <- feature_cols[!feature_cols %in% drop_cols_after_impute]
       
+      #fits_by_cause <- vector("list", ncause)
       
       pred <- array(NA_real_, dim = c(nrow(test), ncause, length(times)))
       pred1 <- array(NA_real_, dim = c(nrow(test), ncause, length(times)))

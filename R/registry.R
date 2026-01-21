@@ -1,4 +1,4 @@
-# A restistry is useful to add new models.
+# A registry is useful to add new models.
 # Each model each model has to provide these functions:
 #   fit(x, y_time, y_event, args) -> model_object
 #   predict_cif(model_object, x_new, times) -> array [n, K, |times|]

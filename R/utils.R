@@ -186,7 +186,8 @@ mode_value <- function(x) {
   names(tab)[which.max(tab)]
 }
 
-impute_median_mode_single <- function(train, test, feature_cols) {
+impute_median_mode_single <- function(train, test, feature_cols, 
+                                      drop_cols_after_impute) {
   
   tr <- train
   ts <- test
@@ -214,22 +215,88 @@ impute_median_mode_single <- function(train, test, feature_cols) {
     }
     
   }
+  # drop columns after impute:
+  tr <- tr[, !(names(tr) %in% drop_cols_after_impute)]
+  ts <- ts[, !(names(ts) %in% drop_cols_after_impute)]
+  # store
   list(train = tr, test = ts)
 }
 
+impute_mice <- function(train, test, feature_cols, m, maxit, seed, 
+                                      drop_cols_after_impute) {
+  
+  train_x <- train[, feature_cols, drop = FALSE]
+  test_x  <- test[,  feature_cols, drop = FALSE]
+  
+  meth <- make.method(train_x)
+  predM <- make.predictorMatrix(train_x)
+  
+  imp_train <- mice::mice(
+    train_x,
+    m = m,
+    method = meth,
+    predictorMatrix = predM,
+    maxit = maxit,
+    seed = seed, 
+    printFlag = FALSE
+  )
+  imp_test <- mice.mids(imp_train, newdata = test_x, 
+                        printFlag = FALSE)
+  # return all complete for test and train
+  train_x_imp <- complete(imp_train, action = "all") 
+  test_x_imp  <- complete(imp_test,  action = "all") 
+  #imp_test <- mice.mids(imp_list, newdata = test)
+  
+  ## add time and event back
+  keep_cols <- setdiff(names(train), feature_cols)
+  
+  # drop useless columns after imputation
+  imputations <- vector("list", m)
+  for (k in seq_len(m)) {
+    tr_k <- cbind(train[, keep_cols, drop = FALSE], train_x_imp[[k]])
+    te_k <- cbind(test[,  keep_cols, drop = FALSE], test_x_imp[[k]])
+    
+    if (!is.null(drop_cols_after_impute)) {
+      tr_k <- tr_k[, !(names(tr_k) %in% drop_cols_after_impute), drop = FALSE]
+      te_k <- te_k[, !(names(te_k) %in% drop_cols_after_impute), drop = FALSE]
+    }
+    
+    imputations[[k]] <- list(train = tr_k, test = te_k)
+  }
+  
+  list(m = m, imputations = imputations)
+}
+
 impute_split <- function(train, test, feature_cols,
-                         method = c("none", "median_mode"),
+                         method = c("none", "median_mode", "mice"),
                          m = 1,
-                         seed = 1) {
+                         maxit = 100, # for mice
+                         seed = 1, 
+                         drop_cols_after_impute) {
+  
   method <- match.arg(method)
   
+  if(method == "mice") {
+    cat("Deafult number of datasets m: ", m , ", and iterations: ", maxit, " seed: ",
+        seed, "\n")
+  }
+  
   if (!split_detect_NA(train, test, feature_cols) || method == "none") {
-    return(list(m = 1L, imputations = list(list(train = train, test = test))))
+    return(list(m = 1, imputations = list(list(train = train, test = test))))
   }
   
   if (method == "median_mode") {
-    imp <- impute_median_mode_single(train = train, test = test, feature_cols = feature_cols)
-    return(list(m = 1L, imputations = list(list(train = imp$train, test = imp$test))))
+    imp <- impute_median_mode_single(train = train, test = test, 
+                                     feature_cols = feature_cols, 
+                                     drop_cols_after_impute = drop_cols_after_impute)
+    return(list(m = 1, imputations = list(list(train = imp$train, test = imp$test))))
+  }
+  if (method == "mice") {
+    cat("Imputation with MICE \n")
+    imp <-  impute_mice(train = train, test = test, m, maxit, seed,
+                                     feature_cols = feature_cols, 
+                                     drop_cols_after_impute = drop_cols_after_impute)
+    return(imp)
   }
   
   stop("Unsupported method: ", method)
@@ -248,6 +315,7 @@ pool_cifs_mean <- function(cif_list) {
 
 # as model.matrix would do, expanding factors, and building a numeric matrix
 remake_X <- function(train_df, new_df, feature_cols) {
+  
   tr <- train_df[, feature_cols, drop = FALSE]
   nw <- new_df[,  feature_cols, drop = FALSE]
   
