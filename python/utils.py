@@ -330,8 +330,8 @@ def plot_out_of_sample(agg, metric="cidx", cause=None):
 def main():
     # configuration
     data_root = "../BenchResults"
-    dataset = "METABRIC"
-    models = ("FGR", "RSF", "DeSurv")
+    dataset = "GRI_imputed_mice"
+    models = ("FGR", "RSF", "DeSurv", "csCPH", "FGRP")
     outer_folds = 5
     cause_of_interest = 1
 

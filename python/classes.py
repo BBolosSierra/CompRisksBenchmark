@@ -1,4 +1,8 @@
+'''
+DeSurv code as per 14th January 2026
 
+added dropout for my specific dataset, but it is turned off not used in the benchmark complete datasets. 
+'''
 # From DeSurv
 import numpy as np
 import torch
@@ -10,7 +14,7 @@ from torch.nn.functional import softplus, softmax
 class FCNet(nn.Module):
     """Standard Neural Network"""
     def __init__(self, input_dim, hidden_dim, output_dim,
-                 nonlinearity=nn.ReLU, output_act=nn.Identity,
+                 nonlinearity=nn.ReLU, output_act=nn.Identity, dropout = 0.0,
                  device="cpu"):
         super().__init__()
 
@@ -24,8 +28,12 @@ class FCNet(nn.Module):
         self.mapping = nn.Sequential(
             nn.Linear(input_dim, hidden_dim),
             nonlinearity(),
+            nn.Dropout(dropout), ## added for my specific real data (turned off in benchmarck)
+
             nn.Linear(hidden_dim, hidden_dim),
             nonlinearity(),
+            nn.Dropout(dropout), ## added for my specific real data (turned off in benchmarck)
+
             nn.Linear(hidden_dim, output_dim),
             output_act()
         )
@@ -35,7 +43,7 @@ class FCNet(nn.Module):
 
 class CondODENet(nn.Module):
     def __init__(self, cov_dim, hidden_dim, output_dim,
-                 nonlinearity=nn.ReLU,
+                 nonlinearity=nn.ReLU, dropout = 0.0,
                  device="cpu", n=15):
         super().__init__()
 
@@ -51,9 +59,11 @@ class CondODENet(nn.Module):
         self.dudt = nn.Sequential(
             nn.Linear(cov_dim+1, hidden_dim),
             nonlinearity(),
+            nn.Dropout(dropout), ## added for my specific real data (turned off in benchmark)
 
             nn.Linear(hidden_dim, hidden_dim),
             nonlinearity(),
+            nn.Dropout(dropout), ## added for my specific real data (turned off in benchmark)
 
             nn.Linear(hidden_dim, output_dim),
             nn.Softplus()
@@ -182,19 +192,22 @@ class ODESurvSingle(nn.Module):
 
 class ODESurvMultiple(nn.Module):
     def __init__(self, lr, cov_dim, hidden_dim, num_risks,
-                 nonlinearity=nn.ReLU, device="cpu", n=15):
+                 nonlinearity=nn.ReLU, dropout=0.0, weight_decay=0.0, device="cpu", n=15):
+        ## added dropout and weight_decay for my specific real data (turned off in benchmark)
         super().__init__()
 
         self.K = num_risks
 
-        self.odenet = CondODENet(cov_dim, hidden_dim, num_risks, nonlinearity, device, n)
+        self.odenet = CondODENet(cov_dim, hidden_dim, num_risks, nonlinearity, dropout,  ## added dropout for my specific real data (turned off in benchmark)
+                                 device, n) 
         self.odenet = self.odenet.to(self.odenet.device)
 
-        self.pinet = FCNet(cov_dim, hidden_dim, self.K, device=device, output_act=nn.Softmax)
+        self.pinet = FCNet(cov_dim, hidden_dim, self.K, dropout=dropout,  ## added dropout for my specific real data (turned off in benchmark)
+                           device=device, output_act=nn.Softmax)
         self.pinet = self.pinet.to(self.pinet.device)
 
         self.lr = lr
-        self.optimizer = torch.optim.Adam(self.parameters(), lr=lr)
+        self.optimizer = torch.optim.Adam(self.parameters(), lr=lr, weight_decay=weight_decay)   ## added weight_decay for my specific real data (turned off in benchmark)
 
     def get_pi(self, x):
         return self.pinet(x)

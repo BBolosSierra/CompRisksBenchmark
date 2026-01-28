@@ -191,7 +191,7 @@ impute_median_mode_single <- function(train, test, feature_cols,
   
   tr <- train
   ts <- test
-  
+  cat("Imputation median/mode \n")
   for (feat in feature_cols) {
     f <- tr[[feat]]
     # numeric/integer. We compute the median from train, and apply to train and test
@@ -216,10 +216,36 @@ impute_median_mode_single <- function(train, test, feature_cols,
     
   }
   # drop columns after impute:
-  tr <- tr[, !(names(tr) %in% drop_cols_after_impute)]
-  ts <- ts[, !(names(ts) %in% drop_cols_after_impute)]
+  if (!is.null(drop_cols_after_impute)) {
+    cat("Dropping columns after imputation: ", drop_cols_after_impute, "\n")
+    tr <- tr[, !(names(tr) %in% drop_cols_after_impute)]
+    ts <- ts[, !(names(ts) %in% drop_cols_after_impute)]
+  }
+
   # store
   list(train = tr, test = ts)
+}
+
+
+stop_if_any_na <- function(x, name = deparse(substitute(x))) {
+  if (anyNA(x)) {
+    na_cells <- sum(is.na(x))
+    na_rows  <- sum(rowSums(is.na(x)) > 0)
+    na_cols  <- sum(colSums(is.na(x)) > 0)
+    
+    top_cols <- sort(colSums(is.na(x)), decreasing = TRUE)
+    top_cols <- top_cols[top_cols > 0]
+    
+    stop(
+      sprintf(
+        "%s contains NA after imputation: %d NA cells across %d rows and %d cols. Top NA cols: %s",
+        name, na_cells, na_rows, na_cols,
+        paste(sprintf("%s=%d", names(top_cols), as.integer(top_cols)), collapse = ", ")
+      ),
+      call. = FALSE
+    )
+  }
+  invisible(TRUE)
 }
 
 impute_mice <- function(train, test, feature_cols, m, maxit, seed, 
@@ -237,7 +263,7 @@ impute_mice <- function(train, test, feature_cols, m, maxit, seed,
     method = meth,
     predictorMatrix = predM,
     maxit = maxit,
-    seed = seed, 
+    seed = seed,
     printFlag = FALSE
   )
   imp_test <- mice.mids(imp_train, newdata = test_x, 
@@ -245,8 +271,7 @@ impute_mice <- function(train, test, feature_cols, m, maxit, seed,
   # return all complete for test and train
   train_x_imp <- complete(imp_train, action = "all") 
   test_x_imp  <- complete(imp_test,  action = "all") 
-  #imp_test <- mice.mids(imp_list, newdata = test)
-  
+
   ## add time and event back
   keep_cols <- setdiff(names(train), feature_cols)
   
@@ -256,15 +281,20 @@ impute_mice <- function(train, test, feature_cols, m, maxit, seed,
     tr_k <- cbind(train[, keep_cols, drop = FALSE], train_x_imp[[k]])
     te_k <- cbind(test[,  keep_cols, drop = FALSE], test_x_imp[[k]])
     
+    
     if (!is.null(drop_cols_after_impute)) {
+      cat("Dropping columns after imputation: ", drop_cols_after_impute, "\n")
       tr_k <- tr_k[, !(names(tr_k) %in% drop_cols_after_impute), drop = FALSE]
       te_k <- te_k[, !(names(te_k) %in% drop_cols_after_impute), drop = FALSE]
     }
+    stop_if_any_na(tr_k, sprintf("MICE error, possibly high collinearity between covariates. imputed train (k=%d)", k))
+    stop_if_any_na(te_k, sprintf("MICE error, possibly high collinearity between covariates. imputed test  (k=%d)", k))
     
     imputations[[k]] <- list(train = tr_k, test = te_k)
   }
   
   list(m = m, imputations = imputations)
+
 }
 
 impute_split <- function(train, test, feature_cols,
@@ -272,7 +302,7 @@ impute_split <- function(train, test, feature_cols,
                          m = 1,
                          maxit = 100, # for mice
                          seed = 1, 
-                         drop_cols_after_impute) {
+                         drop_cols_after_impute = NULL) {
   
   method <- match.arg(method)
   
@@ -323,13 +353,19 @@ remake_X <- function(train_df, new_df, feature_cols) {
   for (cn in fcols) nw[[cn]] <- factor(nw[[cn]], levels = levels(tr[[cn]]))
   
   # numeric design matrices and droppping the intercept
-  X_tr <- stats::model.matrix(~ ., data = tr)[, -1, drop = FALSE]  
-  X_nw <- stats::model.matrix(~ ., data = nw)[, -1, drop = FALSE]
+  tt <- stats::terms(~ ., data = tr)
+  mf_tr <- stats::model.frame(tt, data = tr, na.action = stats::na.pass)
+  X_tr <- stats::model.matrix(tt, data = mf_tr)[, -1, drop = FALSE]
+
+  tt <- stats::terms(~ ., data = nw)
+  mf_nw <- stats::model.frame(tt, data = nw, na.action = stats::na.pass)
+  X_nw <- stats::model.matrix(tt, data = mf_nw)[, -1, drop = FALSE]
   
   # changing thinfs like "/" or space by "."
   colnames(X_tr) <- make.names(colnames(X_tr), unique = TRUE)
   colnames(X_nw) <- make.names(colnames(X_nw), unique = TRUE)
   
+  # we need that train and test/val have the same columns
   miss <- setdiff(colnames(X_tr), colnames(X_nw))
   if (length(miss)) {
     X_nw <- cbind(X_nw, matrix(0, nrow(X_nw), length(miss),
