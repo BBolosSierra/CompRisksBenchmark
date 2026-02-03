@@ -17,7 +17,6 @@ import matplotlib.pyplot as plt
 import re 
 import os
 
-import classes # Desurv classes
 from abc import ABC, abstractmethod
 
 os.environ["OMP_NUM_THREADS"] = "1"
@@ -39,12 +38,16 @@ callbacks.consolewrite_warnerror = lambda x: None
 callbacks.consolewrite_print = sys.stdout.write
 callbacks.consolewrite_warnerror = sys.stderr.write
 
-import utils
-
 ## import anything else needed
+### all the utils and model classes:
 
+import utils
+import utils_DeepHit
 
-##
+import classes # Desurv classes
+import class_DeepHit # Deephit classes
+
+###########
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -54,7 +57,6 @@ DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 ## Just as done in the R code, we want to "register" the models easily 
 ## The idea is that we do not need to write the fit_inner and all
 ## other functions per each model. But make each model use those functions. 
-
 ## This can help as a template...
 
 # then using this per each model
@@ -132,10 +134,11 @@ MODEL_REGISTRY["DeSurv"] = DeSurvRegister()
 # Deephit
 ################
 
+# https://github.com/chl8856/DeepHit/blob/master/get_main.py
 class DeepHitRegister(ModelRegister):
     name = "DeepHit"
 
-    def fit_predict_cif(self, x_tr, t_tr, e_tr, x_te, times_abs, causes, cfg, seed):
+    def fit_predict_cif(self, x_tr, t_tr, e_tr, x_va, t_va, e_va, times_abs, causes, cfg, seed):
         # so Deephit has some compatibility isssues with tensorflow 2 and then
         import tensorflow.compat.v1 as tf
         #https://www.tensorflow.org/api_docs/python/tf/compat/v1#functions
@@ -145,11 +148,90 @@ class DeepHitRegister(ModelRegister):
         np.random.seed(seed)
         tf.set_random_seed(seed)
 
-        xs_tr, xs_te, scaler = utils._scale_mixed(x_tr, x_te)
+        # looking at import_data.py, they do standarization too 
+        xs_tr, xs_va, scaler = utils._scale_mixed(x_tr, x_va)
 
+        # in Deephit causes are >= 1 (censored is not an Event)
         causes = np.asarray(causes, dtype=int) 
-        K = len(causes)
-        T = len(times_abs)
+        K = len(causes) # like num_Event
+        T = len(times_abs) # like num_Category
+        
+        x_dim = np.shape(xs_tr)[1]
+
+        t = np.asarray(t_tr, dtype=float).reshape(-1)
+        # it needs indexing apparently
+        t_idx = np.searchsorted(times_abs, t, side="right") - 1
+        t_idx = np.clip(t_idx, 0, T - 1).astype(np.int32)
+        time_cat = t_idx[:, None]
+
+        # this needs to be 0, 1, 2 ...  where censored is 0.
+        e = e_tr.astype(np.int32)
+        label = e[:, None]
+
+        # i think they did the mask for computational purposes with tensorflow?
+        # mask 1 is to calculate the log-likelihood loss
+        # as in their code it is of: [N, K, T]
+        mask1 = utils_DeepHit.f_get_fc_mask2(time_cat, label, K, T)
+
+        # mask 2 is to calculate the ranking loss
+        # in their code and here: [N, T]
+        mask2 = utils_DeepHit.f_get_fc_mask3(time_cat, -1, num_Category=T)
+
+        input_dims = {"x_dim": x_dim, "num_Event": K, "num_Category": T}
+        
+        # get grid 
+        extra_cfg = cfg.get("extra", {})
+
+        ACTIVATION_FN = {"relu": tf.nn.relu, "elu": tf.nn.elu, "tanh": tf.nn.tanh}
+        act_name = extra_cfg.get("active_fn", "relu")
+
+        network_settings = {
+            "h_dim_shared": int(extra_cfg.get("h_dim_shared", cfg["hidden_dim"])),
+            "num_layers_shared": int(extra_cfg.get("num_layers_shared", 1)),
+            "h_dim_CS": int(extra_cfg.get("h_dim_CS", cfg["hidden_dim"])),
+            "num_layers_CS": int(extra_cfg.get("num_layers_CS", 1)),
+            "active_fn": ACTIVATION_FN.get(act_name, tf.nn.relu),
+            # xavier_initializer fails: tf.contrib.layers.xavier_initializer()
+            "initial_W": tf.glorot_uniform_initializer(),
+        }
+
+        alpha = float(extra_cfg.get("alpha", 1.0))
+        beta  = float(extra_cfg.get("beta", 1.0))
+        gamma = float(extra_cfg.get("gamma", 0.0))
+        keep_prob = float(extra_cfg.get("keep_prob", 1.0))
+
+        lr = float(cfg["lr"])
+        bs = int(cfg["batch_size"])
+        epochs = int(cfg["max_epochs"])
+
+        # as in their code
+        config = tf.ConfigProto()
+        config.gpu_options.allow_growth = True
+
+        with tf.Session(config=config) as sess:
+            model = class_DeepHit.Model_DeepHit(sess, "DeepHit", input_dims, network_settings)
+            sess.run(tf.global_variables_initializer())
+
+            # in their code, they split around here, 
+            # but we alredy did that
+            N = xs_tr.shape[0]
+            idx = np.arange(N)
+
+            for ep in range(epochs):
+                np.random.shuffle(idx)
+                for j in range(0, N, bs):
+                    b = idx[j:j+bs]
+                    #DATA = (xs_tr[b], e[b].astype(np.float32), time_cat[b].astype(np.float32))
+                    #MASK = (mask1[b], mask2[b])
+                    x_mb = xs_tr[b].astype(np.float32)
+                    k_mb = e[b].astype(np.float32).reshape(-1, 1)
+                    t_mb = time_cat[b].astype(np.float32).reshape(-1, 1)
+                    DATA = (x_mb, k_mb, t_mb)
+
+                    MASK = (mask1[b].astype(np.float32), mask2[b].astype(np.float32))
+                    PARAMETERS = (alpha, beta, gamma)
+                    model.train(DATA, MASK, PARAMETERS, keep_prob, lr)
+
         return 
 
 
@@ -187,7 +269,8 @@ def _fit_inner2(registered_model: ModelRegister,
     cfg = dict(cfg)
     cfg["max_epochs"] = max_epochs
     cfg["patience"] = patience
-    cif_va = registered_model.fit_predict_cif(x_tr, t_tr, e_tr, x_va, t_va, e_va, times_abs, causes, cfg, seed)
+    cif_va = registered_model.fit_predict_cif(x_tr, t_tr, e_tr, x_va, t_va, e_va, 
+                                              times_abs, causes, cfg, seed)
     # rearrange to n × K × T for r
     cif_va_r = np.transpose(cif_va, (0, 2, 1))
 
@@ -336,7 +419,7 @@ def run_fold2(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root
                     ref["x_tr"][tr_idx], ref["t_tr"][tr_idx], ref["e_tr"][tr_idx],
                     ref["x_tr"][va_idx], ref["t_tr"][va_idx], ref["e_tr"][va_idx],
                     cfg, times_abs=times_abs, causes=causes,
-                    seed = s_k, max_epochs=max_epochs, patience=patience,
+                    seed = s, max_epochs=max_epochs, patience=patience,
                     cause_of_interest=cause_of_interest
                 )
                 cfg_mat[:, fi, gi] = ibs_out
@@ -446,11 +529,11 @@ def run_fold2(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data_dir", type=str, default="../BenchResults/GRI_imputed_mice")
+    ap.add_argument("--data_dir", type=str, default="../BenchResults/METABRIC")
     ap.add_argument("--out_root", type=str, default="../BenchResults/")
     ap.add_argument("--outer_folds", type=int, default=None, help="override; else read from manifest.json")
-    ap.add_argument("--model", type=str, default="DeSurv")
-    ap.add_argument("--dataset", type=str, default="GRI_imputed_mice")
+    ap.add_argument("--model", type=str, default="DeepHit")
+    ap.add_argument("--dataset", type=str, default="METABRIC")
     ap.add_argument("--cause_of_interest", type=int, default=1)
     ap.add_argument("--seed", type=int, default=123)
     ap.add_argument("--max_epochs", type=int, default=300)
@@ -515,8 +598,40 @@ def main():
     {"hidden_dim": 64, "lr": 1e-4,  "batch_size": 256, "extra": {"dropout": 0.3, "weight_decay": 1e-3}},
     ]
 
+    # based on their code ...
+    HP_GRID_METABRIC_DEEPHIT = [
+    {"lr": 1e-4, "batch_size": 32,  "hidden_dim": 100,
+     "extra": {"h_dim_shared": 100, "h_dim_CS": 100, "num_layers_shared": 2, "num_layers_CS": 2,
+               "active_fn": "relu", "keep_prob": 0.6, "alpha": 1.0, "beta": 0.1, "gamma": 0.0}},
+    {"lr": 1e-4, "batch_size": 32,  "hidden_dim": 100,
+     "extra": {"h_dim_shared": 100, "h_dim_CS": 100, "num_layers_shared": 2, "num_layers_CS": 2,
+               "active_fn": "relu", "keep_prob": 0.6, "alpha": 1.0, "beta": 0.5, "gamma": 0.0}},
+    {"lr": 1e-4, "batch_size": 64,  "hidden_dim": 200,
+     "extra": {"h_dim_shared": 200, "h_dim_CS": 200, "num_layers_shared": 2, "num_layers_CS": 2,
+               "active_fn": "relu", "keep_prob": 0.6, "alpha": 1.0, "beta": 1.0, "gamma": 0.0}},
+    {"lr": 1e-4, "batch_size": 64,  "hidden_dim": 200,
+     "extra": {"h_dim_shared": 200, "h_dim_CS": 200, "num_layers_shared": 3, "num_layers_CS": 3,
+               "active_fn": "elu",  "keep_prob": 0.6, "alpha": 1.0, "beta": 1.0, "gamma": 0.0}},
+    {"lr": 1e-4, "batch_size": 128, "hidden_dim": 300,
+     "extra": {"h_dim_shared": 300, "h_dim_CS": 300, "num_layers_shared": 3, "num_layers_CS": 3,
+               "active_fn": "tanh", "keep_prob": 0.6, "alpha": 1.0, "beta": 3.0, "gamma": 0.0}},
+    {"lr": 1e-4, "batch_size": 128, "hidden_dim": 300,
+     "extra": {"h_dim_shared": 300, "h_dim_CS": 300, "num_layers_shared": 5, "num_layers_CS": 5,
+               "active_fn": "relu", "keep_prob": 0.6, "alpha": 1.0, "beta": 5.0, "gamma": 0.0}},
+]
 
-    HP_GRID = HP_GRID_METABRIC if args.dataset == "METABRIC" else HP_GRID_GRI
+
+    #HP_GRID = HP_GRID_METABRIC if args.dataset == "METABRIC" else HP_GRID_GRI
+
+    if args.dataset == "METABRIC" and args.model == "DeepHit":
+        HP_GRID = HP_GRID_METABRIC_DEEPHIT
+    elif args.dataset == "METABRIC" and args.model == "DeSurv":
+        HP_GRID = HP_GRID_METABRIC
+    elif "GRI" in args.dataset and args.model == "DeSurv":
+        HP_GRID = HP_GRID_GRI
+    else: 
+        print("Hyperparameter grid not given.")
+        raise 
 
     if training:
         paths = []

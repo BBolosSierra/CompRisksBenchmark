@@ -29,8 +29,11 @@ import numpy as np
 import tensorflow as tf
 import random
 ### user-defined functions
-import utils_network # this is DeepHit Utils
+import utils_DeepHit # this is DeepHit Utils
 import utils # this is my own utils...
+
+import tensorflow.compat.v1 as tf
+tf.disable_v2_behavior()
 
 _EPSILON = 1e-08
 
@@ -89,7 +92,7 @@ class Model_DeepHit:
 
 
             ##### SHARED SUBNETWORK w/ FCNETS
-            shared_out = utils_network.create_FCNet(self.x, self.num_layers_shared, self.h_dim_shared, self.active_fn, self.h_dim_shared, self.active_fn, self.initial_W, self.keep_prob, self.reg_W)
+            shared_out = utils_DeepHit.create_FCNet(self.x, self.num_layers_shared, self.h_dim_shared, self.active_fn, self.h_dim_shared, self.active_fn, self.initial_W, self.keep_prob, self.reg_W)
             last_x = self.x  #for residual connection
 
             h = tf.concat([last_x, shared_out], axis=1)
@@ -97,13 +100,13 @@ class Model_DeepHit:
             #(num_layers_CS) layers for cause-specific (num_Event subNets)
             out = []
             for _ in range(self.num_Event):
-                cs_out = utils_network.create_FCNet(h, (self.num_layers_CS), self.h_dim_CS, self.active_fn, self.h_dim_CS, self.active_fn, self.initial_W, self.keep_prob, self.reg_W)
+                cs_out = utils_DeepHit.create_FCNet(h, (self.num_layers_CS), self.h_dim_CS, self.active_fn, self.h_dim_CS, self.active_fn, self.initial_W, self.keep_prob, self.reg_W)
                 out.append(cs_out)
             out = tf.stack(out, axis=1) # stack referenced on subject
             out = tf.reshape(out, [-1, self.num_Event*self.h_dim_CS])
             out = tf.nn.dropout(out, keep_prob=self.keep_prob)
 
-            out = utils_network.FC_Net(out, self.num_Event * self.num_Category, activation_fn=tf.nn.softmax, 
+            out = utils_DeepHit.FC_Net(out, self.num_Event * self.num_Category, activation_fn=tf.nn.softmax, 
                          weights_initializer=self.initial_W, weights_regularizer=self.reg_W_out, scope="Output")
             self.out = tf.reshape(out, [-1, self.num_Event, self.num_Category])
 
