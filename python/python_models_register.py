@@ -118,6 +118,11 @@ class DeSurvRegister(ModelRegister):
                     max_wait=cfg["patience"])
         model.eval()
 
+        #store: 
+        self.last_torch_model = model
+        self.last_tmax = float(tmax)
+        self.scaler = scaler
+
         cif_va = utils._predict_cif_chunked(
             model, 
             xs_va, 
@@ -264,6 +269,9 @@ class DeepHitRegister(ModelRegister):
         #callbacks = [tt.callbacks.EarlyStopping(patience=patience)]
         callbacks = None
         model.fit(xs_tr, y_tr, batch_size=bs, epochs=epochs, callbacks=callbacks, verbose=False)
+        
+        # save
+        self.last_torch_model = model
 
         # predict
         cif = model.predict_cif(xs_va)
@@ -572,8 +580,9 @@ def run_fold2(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root
     #        del best_cfg_cause_of_interest[k]
 
     #best_cfg_cause_of_interest = {cause_of_interest : best_cfg_by_cause[cause_of_interest] }
+    colnames = len(outer_items[0].get("colnames"))
 
-    ## when there is only 1 single
+    ## when there is only 1 single imputation
     if m_outer == 1:
         o = outer_items[0]
         cif, meta = _refit_and_predict(
@@ -586,6 +595,7 @@ def run_fold2(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root
         )
         utils._export_predictions(out_dir, cif, o["te_id"], o["t_te"], o["e_te"], times_abs, causes, meta)
 
+    # when there is multiple imputed datasets
     else:
         preds = []
         metas = []
@@ -604,6 +614,54 @@ def run_fold2(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root
             )
             preds.append(cif_m)
             metas.append(meta_m)
+            
+            if permutation_study:
+                
+            ## PERMUTATION
+            if registered_model.name == "DeSurv":
+                # rearrange from (N, T, K) to (N, K, T) for r
+                cif_o = np.transpose(cif_m, (0, 2, 1))
+                #print("[IBS] calling R…")
+                ibs_o = utils.compute_ibs_from_r(
+                    o["t_te"], o["e_te"], cif_o, times_abs, causes)
+                ibs_o = ibs_o[ci,-1]
+                
+                # we need a bunch of this
+                rng = np.random.default_rng(seed_base)
+                torch_model = registered_model.last_torch_model
+                tmax = registered_model.last_tmax
+                times_norm = (np.asarray(times_abs, float) / tmax).astype(np.float32)
+                scaler = registered_model.scaler
+                X_tr_raw = o["x_tr"]
+                bin_mask = np.all((X_tr_raw == 0) | (X_tr_raw == 1) | np.isnan(X_tr_raw), axis=0)
+                num_mask = ~bin_mask 
+
+                xs_te_p = o["x_te"]
+                xs_te_p[:, num_mask] = scaler.transform(xs_te_p[:, num_mask]).astype(np.float32)
+
+                # Perturvate the matrix x_te 
+                p = xs_te_p.shape[1]
+                imp = np.zeros(p, dtype=float)
+
+                for j in range(p):
+                    deltas = []
+                    # n = 5 repeats
+                    for _ in range(5):
+                        xs_p = xs_te_p.copy()    
+                        # generate the array with perm indices
+                        perm = rng.permutation(xs_p.shape[0])
+                        xs_p[:, j] = xs_p[perm,j]
+
+
+                        cif_p = utils._predict_cif_chunked(model=torch_model, X_scaled=xs_p, times_norm=times_norm)
+                        # traspose for t
+                        cif_pt = np.transpose(cif_p, (0, 2, 1))
+
+                        ibs_p = utils.compute_ibs_from_r(o["t_te"], o["e_te"], cif_pt, times_abs, causes)
+                        ibs_p = ibs_p[ci,-1]
+                        deltas.append(ibs_p)
+                    # delta IBS: difference between original and permutated.
+                    imp[j] = float(np.mean(deltas) - ibs_o)
 
         cif = np.mean(np.stack(preds, axis=0), axis=0)
         o0 = outer_items[0]
@@ -614,6 +672,8 @@ def run_fold2(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root
             "meta_per_imputation": metas,
         }
         utils._export_predictions(out_dir, cif, o0["te_id"], o0["t_te"], o0["e_te"], times_abs, causes, meta)
+        
+    
     return out_dir
 
 
@@ -623,7 +683,7 @@ def main():
     ap.add_argument("--data_dir", type=str, default="../BenchResults/GRI_m_inner_3_imputed_mice")
     ap.add_argument("--out_root", type=str, default="../BenchResults/")
     ap.add_argument("--outer_folds", type=int, default=None, help="override; else read from manifest.json")
-    ap.add_argument("--model", type=str, default="DeepHit")
+    ap.add_argument("--model", type=str, default="DeSurv")
     ap.add_argument("--dataset", type=str, default="GRI_m_inner_3_imputed_mice")
     ap.add_argument("--cause_of_interest", type=int, default=1)
     ap.add_argument("--seed", type=int, default=123)
@@ -671,9 +731,10 @@ def main():
 
     # test if you need smaller steps (common after imputation + one-hot)
     {"hidden_dim": 16, "lr": 5e-5,  "batch_size": 256, "extra": {"dropout": 0.0, "weight_decay": 1e-4}},
+    ]   
+    '''
     {"hidden_dim": 16, "lr": 1e-4,  "batch_size": 256, "extra": {"dropout": 0.1, "weight_decay": 1e-4}},
     {"hidden_dim": 16, "lr": 2e-4,  "batch_size": 256, "extra": {"dropout": 0.1, "weight_decay": 1e-4}},
-
     # probe higher regularization (imputation noise tends to want this)
     {"hidden_dim": 16, "lr": 1e-4,  "batch_size": 256, "extra": {"dropout": 0.1, "weight_decay": 5e-4}},
     {"hidden_dim": 16, "lr": 1e-4,  "batch_size": 256, "extra": {"dropout": 0.2, "weight_decay": 1e-3}},
@@ -687,7 +748,7 @@ def main():
     # high capacity only under strong regularization + small LR
     {"hidden_dim": 64, "lr": 5e-5,  "batch_size": 256, "extra": {"dropout": 0.2, "weight_decay": 5e-4}},
     {"hidden_dim": 64, "lr": 1e-4,  "batch_size": 256, "extra": {"dropout": 0.3, "weight_decay": 1e-3}},
-    ]
+    '''
 
     # based on their code ...
     '''HP_GRID_METABRIC_DEEPHIT = [
@@ -880,7 +941,8 @@ def main():
     elif "GRI" in args.dataset and args.model == "DeSurv":
         HP_GRID = HP_GRID_GRI_DESURV
     elif "GRI" in args.dataset and args.model == "DeepHit":
-        HP_GRID = HP_GRID_GRI_DEEPHIT
+        #HP_GRID = HP_GRID_GRI_DEEPHIT
+        HP_GRID = HP_GRID_METABRIC_DEEPHIT
     else: 
         print("Hyperparameter grid not given.")
         raise 
