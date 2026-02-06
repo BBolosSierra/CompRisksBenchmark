@@ -412,6 +412,7 @@ def score_from_cifs_weighted(
 def run_all_models(
     data_root="../BenchResults",
     dataset="METABRIC",
+    dataset_imputed_from = "", 
     models=("FGR", "RSF", "DeSurv"),
     outer_folds=5,
     time_col="time",
@@ -421,6 +422,8 @@ def run_all_models(
     cause_of_interest=1,
 ):
     base = Path(data_root) / dataset
+    # if we have imputed data
+    base_orig = Path(data_root) / dataset_imputed_from if dataset_imputed_from else ""
     results = {m: [None] * outer_folds for m in models}
     
     rng = np.random.default_rng(seed)
@@ -430,7 +433,7 @@ def run_all_models(
             fold_dir_model = base / model / f"outer_{v}"
             cif_path = fold_dir_model / "cif.parquet"
 
-            fold_dir_common = base / f"outer_{v}"
+            fold_dir_common =  base_orig / f"outer_{v}" if dataset_imputed_from else base / f"outer_{v}"
             test_path = fold_dir_common / "test.parquet"
             train_path = fold_dir_common / "train.parquet"
 
@@ -445,28 +448,27 @@ def run_all_models(
             K = len(causes)
             Tm = len(times)
 
-            if model in ("RSF", "FGR"):
+            if model in ("RSF", "FGR", "csCPH", "FGRP"):
                 # R model need an arrangement for correct cifs
                 cif_vec = df_cif["cif"].to_numpy()
                 # R uses column-major order so that we mimic this with order="F"
                 out = cif_vec.reshape((n, K, Tm), order="F")
 
-            elif model in ("DeSurv"):
+            elif model in ("DeSurv", "DeepHit"):
                 # we need to map because the way the df_test is saved in R
                 row_index = pd.Categorical(
-                    df_cif["row_id"], categories=df_test["row_id"], ordered=True
+                    df_cif["row_id"].astype(str), categories=df_test["row_id"].astype(str), ordered=True
                 ).codes
                 cause_index = pd.Categorical(
-                    df_cif["cause"], categories=causes, ordered=True
+                    df_cif["cause"].astype(int), categories=causes.astype(int), ordered=True
                 ).codes
                 time_index = pd.Categorical(
-                    df_cif["time"], categories=times, ordered=True
+                    df_cif["time"].astype(np.float64), categories=times.astype(np.float64), ordered=True
                 ).codes
 
                 cif_vec = df_cif["cif"].to_numpy()
                 out = np.empty((n, K, Tm), dtype=float)
                 out[row_index, cause_index, time_index] = cif_vec
-
 
             ## plot random curvees
             if sample_curves:
@@ -649,8 +651,8 @@ def plot_out_of_sample(agg, metric="cidx", cause=None):
 def main():
     # configuration
     data_root = "../BenchResults"
-    dataset = "GRI_imputed_mice"
-    models = ("FGR", "RSF", "DeSurv", "csCPH", "FGRP")
+    dataset = "GRI_m_inner_3_imputed_mice"
+    models = ("FGR", "DeSurv", "csCPH", "FGRP", "RSF", "DeepHit")
     outer_folds = 5
     cause_of_interest = 1
 
@@ -658,6 +660,7 @@ def main():
     results = run_all_models(
         data_root=data_root,
         dataset=dataset,
+        dataset_imputed_from="GRI_m_inner_3",
         models=models,
         outer_folds=outer_folds,
         time_col="time",

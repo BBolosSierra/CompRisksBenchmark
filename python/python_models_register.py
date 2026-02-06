@@ -46,7 +46,9 @@ import utils_DeepHit
 
 import classes # Desurv classes
 import class_DeepHit # Deephit classes
-
+import torchtuples as tt
+from pycox.models import DeepHit
+from pycox.preprocessing.label_transforms import LabTransDiscreteTime
 ###########
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -68,7 +70,14 @@ class ModelRegister(ABC):
         raise NotImplementedError
 MODEL_REGISTRY = {}
 
-
+# wrapper for deephits vanilla mlp
+class Wrap(torch.nn.Module):
+    def __init__(self, mlp, K, T):
+        super().__init__()
+        self.mlp, self.K, self.T = mlp, K, T
+    def forward(self, x):
+        return self.mlp(x).view(x.size(0), self.K, self.T) 
+    
 ############################## 
 # Desurv model 
 #############################
@@ -89,7 +98,6 @@ class DeSurvRegister(ModelRegister):
         tt_tr = (t_tr / tmax).astype(np.float32)
         tt_va = (t_va / tmax).astype(np.float32)
         times_norm = (times_abs / tmax).astype(np.float32)
-
 
         tr_loader, va_loader = utils._make_loaders(xs_tr, tt_tr, e_tr,
                                             xs_va, tt_va, e_va,
@@ -135,18 +143,23 @@ MODEL_REGISTRY["DeSurv"] = DeSurvRegister()
 ################
 
 # https://github.com/chl8856/DeepHit/blob/master/get_main.py
+# Decided to finally go with pycox https://github.com/havakv/pycox
+# https://nbviewer.org/github/havakv/pycox/blob/master/examples/deephit_competing_risks.ipynb
 class DeepHitRegister(ModelRegister):
     name = "DeepHit"
 
     def fit_predict_cif(self, x_tr, t_tr, e_tr, x_va, t_va, e_va, times_abs, causes, cfg, seed):
         # so Deephit has some compatibility isssues with tensorflow 2 and then
-        import tensorflow.compat.v1 as tf
-        #https://www.tensorflow.org/api_docs/python/tf/compat/v1#functions
-        tf.disable_v2_behavior()
+        # import tensorflow.compat.v1 as tf
+        # https://www.tensorflow.org/api_docs/python/tf/compat/v1#functions
+        # the I look at how to run deephit with pycox instead:
+        # https://nbviewer.org/github/havakv/pycox/blob/master/examples/deephit_competing_risks.ipynb
 
-        tf.reset_default_graph()
-        np.random.seed(seed)
-        tf.set_random_seed(seed)
+        #tf.disable_v2_behavior()
+
+        #tf.reset_default_graph()
+        #np.random.seed(seed)
+        #tf.set_random_seed(seed)
 
         # looking at import_data.py, they do standarization too 
         xs_tr, xs_va, scaler = utils._scale_mixed(x_tr, x_va)
@@ -160,23 +173,112 @@ class DeepHitRegister(ModelRegister):
 
         t = np.asarray(t_tr, dtype=float).reshape(-1)
         # it needs indexing apparently
-        t_idx = np.searchsorted(times_abs, t, side="right") - 1
-        t_idx = np.clip(t_idx, 0, T - 1).astype(np.int32)
-        time_cat = t_idx[:, None]
+        #t_idx = np.searchsorted(times_abs, t, side="right") - 1
+        #t_idx = np.clip(t_idx, 0, T - 1).astype(np.int32)
+        #time_cat = t_idx[:, None]
 
         # this needs to be 0, 1, 2 ...  where censored is 0.
-        e = e_tr.astype(np.int32)
-        label = e[:, None]
+        e = np.asarray(e_tr, dtype=int).reshape(-1)
+        #label = e[:, None]
 
         # i think they did the mask for computational purposes with tensorflow?
         # mask 1 is to calculate the log-likelihood loss
         # as in their code it is of: [N, K, T]
-        mask1 = utils_DeepHit.f_get_fc_mask2(time_cat, label, K, T)
+        #mask1 = utils_DeepHit.f_get_fc_mask2(time_cat, label, K, T)
 
         # mask 2 is to calculate the ranking loss
         # in their code and here: [N, T]
-        mask2 = utils_DeepHit.f_get_fc_mask3(time_cat, -1, num_Category=T)
+        #mask2 = utils_DeepHit.f_get_fc_mask3(time_cat, -1, num_Category=T)
 
+        cuts = np.asarray(times_abs, dtype=float)
+        labtrans = LabTransDiscreteTime(cuts=cuts)
+
+        dur_idx, events = labtrans.transform(t_tr, e_tr)
+        y_tr = (dur_idx.astype(np.int64), events.astype(np.int64))
+
+        in_features = xs_tr.shape[1]
+        num_nodes = [int(cfg["hidden_dim"]), int(cfg["hidden_dim"])]
+        dropout = float(cfg.get("extra", {}).get("dropout", 0.0))
+        T = int(labtrans.out_features) 
+        batch_norm = bool(cfg.get("extra", {}).get("batch_norm", True))
+        # just to avoid small minibach: 
+        Ntr = xs_tr.shape[0]
+        bs = int(cfg["batch_size"])
+        
+        '''bs = min(bs, Ntr)
+        if bs < 2:
+            bs = 2  # if Ntr==1, your fold is broken anyway
+        if Ntr % bs == 1:
+            bs = bs - 1
+            if bs < 2:
+                bs = 2'''
+
+        # need a vanilla to give to deephit
+        mlp = tt.practical.MLPVanilla(
+            in_features=in_features,
+            num_nodes=num_nodes,
+            out_features=labtrans.out_features * K,
+            batch_norm=batch_norm,
+            dropout= dropout
+        )
+
+        net = Wrap(mlp, K, T)
+
+        ex = cfg.get("extra", {})
+        opt_name = ex.get("optimizer", "adam").lower()
+        lr = float(cfg["lr"])
+
+        if opt_name == "adam":
+            wd = float(ex.get("weight_decay", 0.0))
+            optimizer = tt.optim.Adam(lr=lr, weight_decay=wd)
+
+        elif opt_name == "adamwr":
+            dwd = float(ex.get("decoupled_weight_decay", 0.0))
+            cycle_len = int(ex.get("cycle_len", 1))
+            cycle_mult = int(ex.get("cycle_multiplier", 2))
+            eta_mult = float(ex.get("cycle_eta_multiplier", 0.8))
+            # inspired by the pycox notebook
+            optimizer = tt.optim.AdamWR(
+                lr=lr,
+                decoupled_weight_decay=dwd,
+                cycle_len=cycle_len,
+                cycle_multiplier=cycle_mult,
+                cycle_eta_multiplier=eta_mult,
+            )
+        else:
+            raise ValueError(f"Unknown optimizer: {opt_name}")
+
+        alpha = float(ex.get("alpha", 0.2))
+        sigma = float(ex.get("sigma", 0.1))
+
+        model = DeepHit(
+            net,
+            optimizer,
+            alpha=alpha,
+            sigma=sigma,
+            duration_index=labtrans.cuts,
+        )
+        epochs = int(cfg["max_epochs"])
+        patience = int(cfg["patience"])
+
+        #callbacks = [tt.callbacks.EarlyStopping(patience=patience)]
+        callbacks = None
+        model.fit(xs_tr, y_tr, batch_size=bs, epochs=epochs, callbacks=callbacks, verbose=False)
+
+        # predict
+        cif = model.predict_cif(xs_va)
+        cif_arr = np.asarray(cif, dtype=np.float32)
+        # (K, T, N) -> (N, T, K)
+        cif_dim = np.transpose(cif_arr, (2, 1, 0))
+
+        # json-safe meta if you want
+        self.last_meta = {
+            "scaler_mean": scaler.mean_.astype(float).tolist(),
+            "scaler_scale": scaler.scale_.astype(float).tolist(),
+        }
+        return np.asarray(cif_dim, dtype=np.float32)
+    
+        '''
         input_dims = {"x_dim": x_dim, "num_Event": K, "num_Category": T}
         
         # get grid 
@@ -231,8 +333,7 @@ class DeepHitRegister(ModelRegister):
                     MASK = (mask1[b].astype(np.float32), mask2[b].astype(np.float32))
                     PARAMETERS = (alpha, beta, gamma)
                     model.train(DATA, MASK, PARAMETERS, keep_prob, lr)
-
-        return 
+        return '''
 
 
 MODEL_REGISTRY["DeepHit"] = DeepHitRegister()
@@ -255,23 +356,12 @@ def _fit_inner2(registered_model: ModelRegister,
                 seed, max_epochs, patience, 
                 cause_of_interest: int):
 
-    '''
-    model = ODESurvMultiple(
-        cfg["lr"], xs_tr.shape[1], cfg["hidden_dim"],
-        utils._count_risks(e_tr), **cfg.get("extra", {})
-    ).to(DEVICE)
-
-    model.optimize(tr_loader, n_epochs=max_epochs,
-                   logging_freq=1, data_loader_val=None,
-                   max_wait=patience)
-    model.eval()'''
-
     cfg = dict(cfg)
     cfg["max_epochs"] = max_epochs
     cfg["patience"] = patience
     cif_va = registered_model.fit_predict_cif(x_tr, t_tr, e_tr, x_va, t_va, e_va, 
                                               times_abs, causes, cfg, seed)
-    # rearrange to n × K × T for r
+    # rearrange from (N, T, K) to (N, K, T) for r
     cif_va_r = np.transpose(cif_va, (0, 2, 1))
 
     #print("[IBS] calling R…")
@@ -373,10 +463,11 @@ def run_fold2(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root
     cfg_mat = np.full((K, F, G), np.nan, dtype=float)
 
     for gi, cfg in enumerate(HP_GRID):
+        print(f"\n[HP] grid {gi+1}/{len(HP_GRID)} cfg={cfg}")
         for fi, idir in enumerate(inner_dirs):
             s = seed_base + 1000*v + fi
             torch.manual_seed(s); np.random.seed(s)
-
+            print(f"  [HP] inner {fi+1}/{len(inner_dirs)} seed={s} dir={idir}")
             #tr_idx = np.asarray(sp["train"], dtype=int)
             #va_idx = np.asarray(sp["val"], dtype=int)
             tr1 = idir / "train_imp_1.parquet"
@@ -529,11 +620,11 @@ def run_fold2(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data_dir", type=str, default="../BenchResults/METABRIC")
+    ap.add_argument("--data_dir", type=str, default="../BenchResults/GRI_m_inner_3_imputed_mice")
     ap.add_argument("--out_root", type=str, default="../BenchResults/")
     ap.add_argument("--outer_folds", type=int, default=None, help="override; else read from manifest.json")
     ap.add_argument("--model", type=str, default="DeepHit")
-    ap.add_argument("--dataset", type=str, default="METABRIC")
+    ap.add_argument("--dataset", type=str, default="GRI_m_inner_3_imputed_mice")
     ap.add_argument("--cause_of_interest", type=int, default=1)
     ap.add_argument("--seed", type=int, default=123)
     ap.add_argument("--max_epochs", type=int, default=300)
@@ -552,7 +643,7 @@ def main():
     man, times = utils.load_manifest_times(data_dir)
     V = args.outer_folds or int(man["outer_folds"])
 
-    HP_GRID_METABRIC = [
+    HP_GRID_METABRIC_DESURV = [
         {"hidden_dim": 32,  "lr": 3e-4,  "batch_size": 128, "extra": {}},
         {"hidden_dim": 32,  "lr": 1e-3,  "batch_size": 128, "extra": {}},
         {"hidden_dim": 64,  "lr": 3e-4,  "batch_size": 128, "extra": {}},
@@ -562,7 +653,7 @@ def main():
     ]
 
     # for GRI we do not need a big net. We are also using imputed data, a very small inner sets. 
-    HP_GRID_GRI = [
+    HP_GRID_GRI_DESURV = [
     # small model, conservative LR
     #{"hidden_dim": 16, "lr": 1e-4, "batch_size": 128, "extra": {"dropout": 0.0, "weight_decay": 1e-4}},
     #{"hidden_dim": 16, "lr": 3e-4, "batch_size": 128, "extra": {"dropout": 0.1, "weight_decay": 1e-4}},
@@ -599,7 +690,7 @@ def main():
     ]
 
     # based on their code ...
-    HP_GRID_METABRIC_DEEPHIT = [
+    '''HP_GRID_METABRIC_DEEPHIT = [
     {"lr": 1e-4, "batch_size": 32,  "hidden_dim": 100,
      "extra": {"h_dim_shared": 100, "h_dim_CS": 100, "num_layers_shared": 2, "num_layers_CS": 2,
                "active_fn": "relu", "keep_prob": 0.6, "alpha": 1.0, "beta": 0.1, "gamma": 0.0}},
@@ -617,18 +708,179 @@ def main():
                "active_fn": "tanh", "keep_prob": 0.6, "alpha": 1.0, "beta": 3.0, "gamma": 0.0}},
     {"lr": 1e-4, "batch_size": 128, "hidden_dim": 300,
      "extra": {"h_dim_shared": 300, "h_dim_CS": 300, "num_layers_shared": 5, "num_layers_CS": 5,
-               "active_fn": "relu", "keep_prob": 0.6, "alpha": 1.0, "beta": 5.0, "gamma": 0.0}},
-]
+               "active_fn": "relu", "keep_prob": 0.6, "alpha": 1.0, "beta": 5.0, "gamma": 0.0}},]'''
+    '''
+    HP_GRID_METABRIC_DEEPHIT = [
+    {"hidden_dim": 64,  "lr": 1e-3, "batch_size": 128, "extra": {"dropout": 0.1, "alpha": 0.2, "sigma": 0.1}},
+    {"hidden_dim": 64,  "lr": 3e-4, "batch_size": 128, "extra": {"dropout": 0.1, "alpha": 0.2, "sigma": 0.1}},
+    {"hidden_dim": 128, "lr": 1e-3, "batch_size": 256, "extra": {"dropout": 0.2, "alpha": 0.2, "sigma": 0.1}},
+    {"hidden_dim": 128, "lr": 3e-4, "batch_size": 256, "extra": {"dropout": 0.2, "alpha": 0.2, "sigma": 0.1}},]'''
+
+
+    HP_GRID_METABRIC_DEEPHIT = [
+    {
+        "hidden_dim": 128, "lr": 1e-3, "batch_size": 256,
+        "extra": {
+            "optimizer": "adam",
+            "weight_decay": 1e-4,
+            "dropout": 0.2,
+            "alpha": 0.2, "sigma": 0.1,
+        }
+    },
+    {
+        "hidden_dim": 128, "lr": 1e-2, "batch_size": 256,
+        "extra": {
+            "optimizer": "adamwr",
+            "decoupled_weight_decay": 1e-2,
+            "cycle_len": 1,
+            "cycle_multiplier": 2,
+            "cycle_eta_multiplier": 0.8,
+            "dropout": 0.2,
+            "alpha": 0.2, "sigma": 0.1,
+        }
+    }]
+
+    HP_GRID_DEEPHIT = [
+    # Adam
+    {"hidden_dim": 32, "lr": 3e-4, "batch_size": 128,
+     "extra": {"num_layers": 2, "batch_norm": True, "dropout": 0.1,
+               "optimizer": "adam", "weight_decay": 1e-4,
+               "alpha": 0.2, "sigma": 0.1}},
+    {"hidden_dim": 32, "lr": 1e-3, "batch_size": 128,
+     "extra": {"num_layers": 2, "batch_norm": True, "dropout": 0.1,
+               "optimizer": "adam", "weight_decay": 1e-4,
+               "alpha": 0.2, "sigma": 0.1}},
+
+    {"hidden_dim": 64, "lr": 3e-4, "batch_size": 128,
+     "extra": {"num_layers": 2, "batch_norm": True, "dropout": 0.2,
+               "optimizer": "adam", "weight_decay": 5e-4,
+               "alpha": 0.2, "sigma": 0.1}},
+    {"hidden_dim": 64, "lr": 1e-3, "batch_size": 128,
+     "extra": {"num_layers": 2, "batch_norm": True, "dropout": 0.2,
+               "optimizer": "adam", "weight_decay": 5e-4,
+               "alpha": 0.2, "sigma": 0.1}},
+
+    {"hidden_dim": 64, "lr": 1e-4, "batch_size": 256,
+     "extra": {"num_layers": 3, "batch_norm": True, "dropout": 0.3,
+               "optimizer": "adam", "weight_decay": 1e-3,
+               "alpha": 0.2, "sigma": 0.1}},
+    {"hidden_dim": 128, "lr": 3e-4, "batch_size": 256,
+     "extra": {"num_layers": 2, "batch_norm": True, "dropout": 0.3,
+               "optimizer": "adam", "weight_decay": 1e-3,
+               "alpha": 0.2, "sigma": 0.1}},
+
+    # AdamWR 
+    {"hidden_dim": 32, "lr": 1e-2, "batch_size": 128,
+     "extra": {"num_layers": 2, "batch_norm": True, "dropout": 0.2,
+               "optimizer": "adamwr",
+               "decoupled_weight_decay": 1e-2,
+               "cycle_len": 1, "cycle_multiplier": 2, "cycle_eta_multiplier": 0.8,
+               "alpha": 0.2, "sigma": 0.1}},
+    {"hidden_dim": 64, "lr": 1e-2, "batch_size": 128,
+     "extra": {"num_layers": 2, "batch_norm": True, "dropout": 0.3,
+               "optimizer": "adamwr",
+               "decoupled_weight_decay": 1e-2,
+               "cycle_len": 1, "cycle_multiplier": 2, "cycle_eta_multiplier": 0.8,
+               "alpha": 0.2, "sigma": 0.1}},
+
+    {"hidden_dim": 32, "lr": 5e-3, "batch_size": 256,
+     "extra": {"num_layers": 2, "batch_norm": True, "dropout": 0.2,
+               "optimizer": "adamwr",
+               "decoupled_weight_decay": 5e-3,
+               "cycle_len": 1, "cycle_multiplier": 2, "cycle_eta_multiplier": 0.8,
+               "alpha": 0.2, "sigma": 0.1}},
+    {"hidden_dim": 64, "lr": 5e-3, "batch_size": 256,
+     "extra": {"num_layers": 2, "batch_norm": True, "dropout": 0.3,
+               "optimizer": "adamwr",
+               "decoupled_weight_decay": 5e-3,
+               "cycle_len": 1, "cycle_multiplier": 2, "cycle_eta_multiplier": 0.8,
+               "alpha": 0.2, "sigma": 0.1}},
+
+    # rank loss temperature
+    {"hidden_dim": 64, "lr": 3e-4, "batch_size": 128,
+     "extra": {"num_layers": 2, "batch_norm": True, "dropout": 0.2,
+               "optimizer": "adam", "weight_decay": 5e-4,
+               "alpha": 0.2, "sigma": 0.05}},
+    {"hidden_dim": 64, "lr": 3e-4, "batch_size": 128,
+     "extra": {"num_layers": 2, "batch_norm": True, "dropout": 0.2,
+               "optimizer": "adam", "weight_decay": 5e-4,
+               "alpha": 0.2, "sigma": 0.2}},
+
+    # for like metabric this might be useful
+    {"hidden_dim": 128, "lr": 1e-3, "batch_size": 256,
+     "extra": {"num_layers": 2, "batch_norm": True,
+               "optimizer": "adam", "weight_decay": 1e-4,
+               "dropout": 0.2, "alpha": 0.2, "sigma": 0.1}},
+    {"hidden_dim": 128, "lr": 1e-2, "batch_size": 256,
+     "extra": {"num_layers": 2, "batch_norm": True,
+               "optimizer": "adamwr",
+               "decoupled_weight_decay": 1e-2,
+               "cycle_len": 1, "cycle_multiplier": 2, "cycle_eta_multiplier": 0.8,
+               "dropout": 0.2, "alpha": 0.2, "sigma": 0.1}},
+    ]
+
+    HP_GRID_GRI_DEEPHIT = [
+    # tiny nets (good default for small folds)
+    {"hidden_dim": 16, "lr": 3e-4, "batch_size": 64,
+     "extra": {"num_layers": 1, "batch_norm": False, "dropout": 0.1,
+               "optimizer": "adam", "weight_decay": 1e-4,
+               "alpha": 0.2, "sigma": 0.1}},
+    {"hidden_dim": 16, "lr": 1e-3, "batch_size": 64,
+     "extra": {"num_layers": 1, "batch_norm": False, "dropout": 0.2,
+               "optimizer": "adam", "weight_decay": 5e-4,
+               "alpha": 0.2, "sigma": 0.1}},
+
+    # small nets, 2 layers
+    {"hidden_dim": 32, "lr": 3e-4, "batch_size": 64,
+     "extra": {"num_layers": 2, "batch_norm": False, "dropout": 0.1,
+               "optimizer": "adam", "weight_decay": 1e-4,
+               "alpha": 0.2, "sigma": 0.1}},
+    {"hidden_dim": 32, "lr": 1e-3, "batch_size": 64,
+     "extra": {"num_layers": 2, "batch_norm": False, "dropout": 0.2,
+               "optimizer": "adam", "weight_decay": 5e-4,
+               "alpha": 0.2, "sigma": 0.1}},
+    {"hidden_dim": 32, "lr": 1e-4, "batch_size": 128,
+     "extra": {"num_layers": 2, "batch_norm": False, "dropout": 0.3,
+               "optimizer": "adam", "weight_decay": 1e-3,
+               "alpha": 0.2, "sigma": 0.1}},
+
+    # moderate nets (only if small nets underfit)
+    {"hidden_dim": 64, "lr": 3e-4, "batch_size": 64,
+     "extra": {"num_layers": 2, "batch_norm": False, "dropout": 0.2,
+               "optimizer": "adam", "weight_decay": 5e-4,
+               "alpha": 0.2, "sigma": 0.1}},
+    {"hidden_dim": 64, "lr": 1e-4, "batch_size": 128,
+     "extra": {"num_layers": 2, "batch_norm": False, "dropout": 0.3,
+               "optimizer": "adam", "weight_decay": 1e-3,
+               "alpha": 0.2, "sigma": 0.1}},
+    {"hidden_dim": 64, "lr": 3e-4, "batch_size": 128,
+     "extra": {"num_layers": 3, "batch_norm": False, "dropout": 0.3,
+               "optimizer": "adam", "weight_decay": 1e-3,
+               "alpha": 0.2, "sigma": 0.1}},
+
+    # calibration-leaning variants (more NLL, less ranking)
+    {"hidden_dim": 32, "lr": 3e-4, "batch_size": 64,
+     "extra": {"num_layers": 2, "batch_norm": False, "dropout": 0.2,
+               "optimizer": "adam", "weight_decay": 5e-4,
+               "alpha": 0.5, "sigma": 0.1}},
+    {"hidden_dim": 32, "lr": 3e-4, "batch_size": 64,
+     "extra": {"num_layers": 2, "batch_norm": False, "dropout": 0.2,
+               "optimizer": "adam", "weight_decay": 5e-4,
+               "alpha": 0.8, "sigma": 0.1}},
+    ]   
+
 
 
     #HP_GRID = HP_GRID_METABRIC if args.dataset == "METABRIC" else HP_GRID_GRI
 
     if args.dataset == "METABRIC" and args.model == "DeepHit":
-        HP_GRID = HP_GRID_METABRIC_DEEPHIT
+        HP_GRID = HP_GRID_DEEPHIT
     elif args.dataset == "METABRIC" and args.model == "DeSurv":
-        HP_GRID = HP_GRID_METABRIC
+        HP_GRID = HP_GRID_METABRIC_DESURV
     elif "GRI" in args.dataset and args.model == "DeSurv":
-        HP_GRID = HP_GRID_GRI
+        HP_GRID = HP_GRID_GRI_DESURV
+    elif "GRI" in args.dataset and args.model == "DeepHit":
+        HP_GRID = HP_GRID_GRI_DEEPHIT
     else: 
         print("Hyperparameter grid not given.")
         raise 
