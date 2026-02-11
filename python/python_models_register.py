@@ -580,7 +580,7 @@ def run_fold2(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root
     #        del best_cfg_cause_of_interest[k]
 
     #best_cfg_cause_of_interest = {cause_of_interest : best_cfg_by_cause[cause_of_interest] }
-    colnames = len(outer_items[0].get("colnames"))
+    colnames = outer_items[0].get("colnames")
 
     ## when there is only 1 single imputation
     if m_outer == 1:
@@ -599,7 +599,9 @@ def run_fold2(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root
     else:
         preds = []
         metas = []
-
+        # to store the permutation across imputed datasets delta ibs
+        imp_list = []
+        ibs_o_list = []
         for kk, o in enumerate(outer_items, start=1):
             s_m = s_refit + 10_000 * kk
             torch.manual_seed(s_m); np.random.seed(s_m)
@@ -614,9 +616,7 @@ def run_fold2(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root
             )
             preds.append(cif_m)
             metas.append(meta_m)
-            
-            if permutation_study:
-                
+
             ## PERMUTATION
             if registered_model.name == "DeSurv":
                 # rearrange from (N, T, K) to (N, K, T) for r
@@ -625,6 +625,7 @@ def run_fold2(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root
                 ibs_o = utils.compute_ibs_from_r(
                     o["t_te"], o["e_te"], cif_o, times_abs, causes)
                 ibs_o = ibs_o[ci,-1]
+                ibs_o_list.append(ibs_o)
                 
                 # we need a bunch of this
                 rng = np.random.default_rng(seed_base)
@@ -636,13 +637,13 @@ def run_fold2(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root
                 bin_mask = np.all((X_tr_raw == 0) | (X_tr_raw == 1) | np.isnan(X_tr_raw), axis=0)
                 num_mask = ~bin_mask 
 
-                xs_te_p = o["x_te"]
+                xs_te_p = np.asarray(o["x_te"]).copy()
                 xs_te_p[:, num_mask] = scaler.transform(xs_te_p[:, num_mask]).astype(np.float32)
 
                 # Perturvate the matrix x_te 
                 p = xs_te_p.shape[1]
-                imp = np.zeros(p, dtype=float)
-
+                imp_m = np.zeros(p, dtype=float)
+                
                 for j in range(p):
                     deltas = []
                     # n = 5 repeats
@@ -651,17 +652,26 @@ def run_fold2(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root
                         # generate the array with perm indices
                         perm = rng.permutation(xs_p.shape[0])
                         xs_p[:, j] = xs_p[perm,j]
-
-
+                        # predict
                         cif_p = utils._predict_cif_chunked(model=torch_model, X_scaled=xs_p, times_norm=times_norm)
                         # traspose for t
                         cif_pt = np.transpose(cif_p, (0, 2, 1))
-
+                        # compute perm IBS
                         ibs_p = utils.compute_ibs_from_r(o["t_te"], o["e_te"], cif_pt, times_abs, causes)
                         ibs_p = ibs_p[ci,-1]
                         deltas.append(ibs_p)
                     # delta IBS: difference between original and permutated.
-                    imp[j] = float(np.mean(deltas) - ibs_o)
+                    imp_m[j] = float(np.mean(deltas) - ibs_o)
+                imp_list.append(imp_m)
+        # imp_list as long as many imputed datasets we got
+        # imp_pooled is as long as the number of columns
+        imp_pooled = np.mean(np.stack(imp_list, axis=0), axis=0) 
+        imp_std_between_imp = np.std(np.stack(imp_list, axis=0), axis=0, ddof=1)
+        (out_dir / "perm_importance.json").write_text(json.dumps({
+            "imp_pooled": imp_pooled.tolist(),
+            "imp_std_between_imp": imp_std_between_imp.tolist(),
+            "colnames" : colnames
+        }, indent=2))
 
         cif = np.mean(np.stack(preds, axis=0), axis=0)
         o0 = outer_items[0]
@@ -671,6 +681,7 @@ def run_fold2(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root
             "cause_of_interest": int(cause_of_interest),
             "meta_per_imputation": metas,
         }
+        
         utils._export_predictions(out_dir, cif, o0["te_id"], o0["t_te"], o0["e_te"], times_abs, causes, meta)
         
     
@@ -731,8 +742,6 @@ def main():
 
     # test if you need smaller steps (common after imputation + one-hot)
     {"hidden_dim": 16, "lr": 5e-5,  "batch_size": 256, "extra": {"dropout": 0.0, "weight_decay": 1e-4}},
-    ]   
-    '''
     {"hidden_dim": 16, "lr": 1e-4,  "batch_size": 256, "extra": {"dropout": 0.1, "weight_decay": 1e-4}},
     {"hidden_dim": 16, "lr": 2e-4,  "batch_size": 256, "extra": {"dropout": 0.1, "weight_decay": 1e-4}},
     # probe higher regularization (imputation noise tends to want this)
@@ -748,7 +757,7 @@ def main():
     # high capacity only under strong regularization + small LR
     {"hidden_dim": 64, "lr": 5e-5,  "batch_size": 256, "extra": {"dropout": 0.2, "weight_decay": 5e-4}},
     {"hidden_dim": 64, "lr": 1e-4,  "batch_size": 256, "extra": {"dropout": 0.3, "weight_decay": 1e-3}},
-    '''
+    ]   
 
     # based on their code ...
     '''HP_GRID_METABRIC_DEEPHIT = [
