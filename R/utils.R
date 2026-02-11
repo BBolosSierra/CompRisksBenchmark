@@ -173,12 +173,122 @@ apply_data_types <- function(df, schema) {
   out
 }
 
-
 ## detect missing values in the given fold data
 split_detect_NA <- function(train, test, cols) {
   anyNA(train[, cols, drop = FALSE]) || anyNA(test[, cols, drop = FALSE])
 }
+
+build_imputation_cache <- function(out_dir = "../BenchResults",
+                                   impute_method = c("mice", "median_mode"),
+                                   seed = 123,
+                                   m = 1,
+                                   maxit = 20,
+                                   drop_cols_after_impute = NULL,
+                                   overwrite = FALSE,
+                                   verbose = TRUE) {
+  impute_method <- match.arg(impute_method)
   
+  manifest_path <- file.path(out_dir, "manifest.json")
+  schema_path   <- file.path(out_dir, "data_types.json")
+  times_path    <- file.path(out_dir, "times.json")
+  
+  man    <- jsonlite::fromJSON(manifest_path, simplifyVector = TRUE)
+  schema <- jsonlite::fromJSON(schema_path,   simplifyVector = TRUE)
+  
+  outer_folds  <- as.integer(man$outer_folds)
+  feature_cols <- setdiff(man$features, "row_id")
+  
+  cache_dir <- file.path(dirname(out_dir), paste0(basename(out_dir), "_imputed_", impute_method))
+  dir.create(cache_dir, recursive = TRUE, showWarnings = FALSE)
+  
+  # copy bench metadata unchanged (so the cache dir is usable as an out_dir)
+  file.copy(manifest_path, file.path(cache_dir, "manifest.json"), overwrite = TRUE)
+  if (file.exists(schema_path)) file.copy(schema_path, file.path(cache_dir, "data_types.json"), overwrite = TRUE)
+  if (file.exists(times_path))  file.copy(times_path,  file.path(cache_dir, "times.json"),      overwrite = TRUE)
+  
+  add_row_id <- function(df) data.frame(row_id = rownames(df), df, check.names = FALSE)
+  
+  write_if_needed <- function(df, path) {
+    if (!overwrite && file.exists(path)) return(invisible(FALSE))
+    arrow::write_parquet(df, path, compression = "zstd")
+    invisible(TRUE)
+  }
+  
+  write_imp_pair <- function(imp, out_dir_split, test_prefix = "test") {
+    dir.create(out_dir_split, recursive = TRUE, showWarnings = FALSE)
+    for (k in seq_len(imp$m)) {
+      tr_k <- add_row_id(imp$imputations[[k]]$train)
+      te_k <- add_row_id(imp$imputations[[k]]$test)
+      
+      write_if_needed(tr_k, file.path(out_dir_split, sprintf("train_imp_%d.parquet", k)))
+      write_if_needed(te_k, file.path(out_dir_split, sprintf("%s_imp_%d.parquet", test_prefix, k)))
+    }
+  }
+  
+  for (v in seq_len(outer_folds)) {
+    fold_dir <- file.path(out_dir, sprintf("outer_%d", v))
+    tr_path  <- file.path(fold_dir, "train.parquet")
+    te_path  <- file.path(fold_dir, "test.parquet")
+    
+    train <- apply_data_types(as.data.frame(arrow::read_parquet(tr_path)), schema = schema)
+    test  <- apply_data_types(as.data.frame(arrow::read_parquet(te_path)), schema = schema)
+    
+    rownames(train) <- as.character(train$row_id); train$row_id <- NULL
+    rownames(test)  <- as.character(test$row_id);  test$row_id  <- NULL
+    
+    out_fold_cache <- file.path(cache_dir, sprintf("outer_%d", v))
+    
+    if (verbose) cat("[impute->parquet]", impute_method, "outer", v, "\n")
+    imp_outer <- impute_split(
+      train = train,
+      test  = test,
+      feature_cols = feature_cols,
+      drop_cols_after_impute = drop_cols_after_impute,
+      method = impute_method,
+      m = m,
+      maxit = maxit,
+      seed = seed + 1000L + v
+    )
+    write_imp_pair(imp_outer, out_fold_cache, test_prefix = "test")
+    
+    inner_dir <- file.path(fold_dir, "inner")
+    if (!dir.exists(inner_dir)) next
+    
+    inner_dirs <- list.dirs(inner_dir, recursive = FALSE, full.names = TRUE)
+    inner_dirs <- inner_dirs[grepl("fold_[0-9]+$", basename(inner_dirs))]
+    
+    for (j in seq_along(inner_dirs)) {
+      idx_path <- file.path(inner_dirs[j], "indices.json")
+      idx <- jsonlite::fromJSON(idx_path, simplifyVector = TRUE)
+      
+      tr_ids <- as.character(idx$train_row_id)
+      va_ids <- as.character(idx$val_row_id)
+      
+      train_in <- train[tr_ids, , drop = FALSE]
+      val_in   <- train[va_ids, , drop = FALSE]
+      
+      in_cache_dir <- file.path(out_fold_cache, "inner", basename(inner_dirs[j]))
+      dir.create(in_cache_dir, recursive = TRUE, showWarnings = FALSE)
+      file.copy(idx_path, file.path(in_cache_dir, "indices.json"), overwrite = TRUE)
+      
+      if (verbose) cat("[impute->parquet]", impute_method, "outer", v, "inner", j, "\n")
+      imp_inner <- impute_split(
+        train = train_in,
+        test  = val_in,
+        feature_cols = feature_cols,
+        drop_cols_after_impute = drop_cols_after_impute,
+        method = impute_method,
+        m = m,
+        maxit = maxit,
+        seed = seed + 2000L + v*100L + j
+      )
+      write_imp_pair(imp_inner, in_cache_dir, test_prefix = "val")
+    }
+  }
+  
+  invisible(cache_dir)
+}
+
 mode_value <- function(x) {
   x <- x[!is.na(x)]
   if (!length(x)) return(NA)
@@ -264,7 +374,8 @@ impute_mice <- function(train, test, feature_cols, m, maxit, seed,
     predictorMatrix = predM,
     maxit = maxit,
     seed = seed,
-    printFlag = FALSE
+    printFlag = FALSE, 
+    ridge = 1e-06
   )
   imp_test <- mice.mids(imp_train, newdata = test_x, 
                         printFlag = FALSE)
@@ -517,6 +628,33 @@ save_cif_r <- function(out_dir, cif, times, row_ids, causes) {
   
   if (!dir.exists(out_dir)) dir.create(out_dir, recursive = TRUE)
   arrow::write_parquet(df, file.path(out_dir, "cif.parquet"))
+}
+
+extract_fgrp_coefs <- function(fit_obj, tol = 1e-8) {
+  
+  get_nm <- function(fp, p) {
+    nm <- names(fp[["coef"]])
+    if (is.null(nm)) nm <- fp[["coefnames"]]
+    if (is.null(nm)) nm <- fp[["varnames"]]
+    if (is.null(nm)) nm <- paste0("V", seq_len(p))
+    nm
+  }
+  
+  res <- lapply(seq_along(fit_obj$causes), function(i) {
+    fp   <- fit_obj$fits[[i]]$fp
+    beta <- as.vector(fp[["coef"]])
+    nm   <- get_nm(fp, length(beta))
+    
+    data.frame(
+      cause = fit_obj$causes[[i]],
+      term  = nm,
+      beta  = beta,
+      kept  = abs(beta) > tol,
+      stringsAsFactors = FALSE
+    )
+  })
+  
+  do.call(rbind, res)
 }
 
 summarize_out_of_sample <- function(results, num_causes, times) {
@@ -793,6 +931,7 @@ summarize_outer_results <- function(results) {
     ibs_summary        = ibs_summary
   )
 }
+
 
 # Used for Brier and RMST computation
 trapezoidal.integration <- function(x, y) {

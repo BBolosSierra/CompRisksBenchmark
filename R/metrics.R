@@ -349,8 +349,15 @@ plot_dca_gg <- function(nb, predictors,
     ggplot2::scale_linetype_manual(values = lty_map) +
     ggplot2::theme_bw(base_size = 11) +
     ggplot2::theme(
-      legend.position = "bottom",
-      legend.title = ggplot2::element_blank()
+      legend.position = "right",
+      legend.title = ggplot2::element_blank(),
+      legend.text = ggplot2::element_text(size = 8),
+      legend.key.width = ggplot2::unit(1.6, "cm"),
+      legend.key.height = ggplot2::unit(0.8, "cm")
+    ) +
+    ggplot2::guides(
+      color = ggplot2::guide_legend(override.aes = list(linewidth = 1.5)),
+      linetype = ggplot2::guide_legend(override.aes = list(linewidth = 1.5))
     ) +
     ggplot2::labs(x = "Threshold probability", y = ylab)
   

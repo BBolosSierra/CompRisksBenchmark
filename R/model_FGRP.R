@@ -6,6 +6,8 @@ register_cr_model(
   
   fit = function(x, y_time, y_event, args = list()) {
     x <- as.data.frame(x)
+    x_cols <- names(x) 
+    #browser()
     y_time <- as.numeric(y_time)
     y_event <- as.integer(as.character(y_event))
     causes <- sort(unique(y_event[y_event != 0]))
@@ -39,10 +41,17 @@ register_cr_model(
         alpha            = alpha
       )
       
+      if (!is.null(fp[["coef"]]) && length(fp[["coef"]]) == length(x_cols)) {
+        cf <- as.vector(fp[["coef"]])
+        names(cf) <- x_cols
+        fp[["coef"]] <- cf
+      }
+      
       list(fp = fp)
     })
 
-    structure(list(causes = causes, fits = fits), class = c("cr_model_fgrp", "cr_model"))
+    
+    structure(list(causes = causes, fits = fits, x_cols = x_cols), class = c("cr_model_fgrp", "cr_model"))
   },
   
   predict_cif = function(fit_obj, x_new, times) {

@@ -1406,6 +1406,16 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
         
         cif_list <- vector("list", m_outer)
         
+        # if we have coefficients from fgrp
+        frgp_details <- identical(model_key, "FGRP")
+        
+        if (frgp_details) {
+          store_dir <- build_store_paths_r(out_dir,model = model_key, fold = v)
+          dir.create(store_dir, recursive = TRUE, showWarnings = FALSE)
+          fit_list  <- vector("list", m_outer)
+          coef_list <- vector("list", m_outer)
+        }
+        
         for (mii in seq_len(m_outer)) {
           tr_k <- outer_data[[mii]]$train
           te_k <- outer_data[[mii]]$test
@@ -1424,6 +1434,12 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
                            args    = cfg_i)
           
           cif_list[[mii]] <- mdl$predict_cif(fit_i, x_new = x_tst, times = times)
+          
+          # if we have coefficients from fgrp
+          if (frgp_details) {
+            fit_list[[mii]]  <- fit_i
+            coef_list[[mii]] <- extract_fgrp_coefs(fit_i, tol = 1e-8) 
+          }
         }
         
         pred_i <- pool_cifs_mean(cif_list)
@@ -1448,6 +1464,26 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
                           " avg.score (across inner folds):", 
                           sprintf("%.6f", cfg_av[paste0("cause_", kk), paste0("cfg_", best_idx[paste0("cause_", kk)])]), 
                           " cause:", kk, "\n")}
+        
+        store_dir <- build_store_paths_r(out_dir,
+                                         model = model_key, fold = v)
+        if (frgp_details) {
+          saveRDS(cfg_i,
+                  file = file.path(store_dir, sprintf("best_cfg_cause_%s.rds", kk)),
+                  compress = "xz")
+          
+          saveRDS(fit_list,
+                  file = file.path(store_dir, sprintf("best_fit_cause_%s.rds", kk)),
+                  compress = "xz")
+          
+          # flat table for inspection
+          coef_df <- do.call(rbind, lapply(seq_along(coef_list), function(i) {
+            cbind(imputation = i, coef_list[[i]])
+          }))
+          utils::write.csv(coef_df,
+                           file = file.path(store_dir, sprintf("best_coef_cause_%s.csv", kk)),
+                           row.names = FALSE)
+        }
         
       }
       # save cifs

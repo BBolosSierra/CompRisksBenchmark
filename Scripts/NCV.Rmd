@@ -48,7 +48,17 @@ times <- times[seq_len(length(times)-6)]
 length(times)
 ```
 
-Create splits
+```{r}
+mb
+```
+
+```{r}
+table(mb$VITAL_STATUS) * 100 / nrow(mb)
+```
+
+
+
+Create splitsS
 
 ```{r}
 create_nested_splits(
@@ -250,7 +260,7 @@ identical(fgr_1, rsf_1)
 data_root <- "../BenchResults"
 dataset   <- "METABRIC"
 
-models <- list("FGR", "RSF", "DeSurv", "FGRP", "csCPH")
+models <- list("DeepHit", "FGR", "RSF", "DeSurv", "FGRP", "csCPH")
 outer_folds = 5
 
 res <- list()
@@ -303,7 +313,7 @@ for (model in models) {
     #   arrange(row_id, cause, time)
     
     # python models need rearrange of array
-    if (model == "DeSurv"){
+    if (model == "DeSurv" || model == "DeepHit"){
       # python
       #out <- aperm(array(df_cif$cif,  dim = c(Tm, K, n)), c(3, 2, 1))
       ord <- order(match(df_cif$row_id, df_test$row_id), 
@@ -465,12 +475,32 @@ a_long <- cbind(
 
 a_long[(a_long["time"] == 60.1 & a_long["cause"] == 1),]
 ```
+49	csCPH	1	60.1	0.1334160	0.1337330	0.006628607	0.6670798	
+50	DeepHit	1	60.1	0.1371850	0.1395059	0.005205566	0.6859251	
+51	DeSurv	1	60.1	0.1295435	0.1300600	0.005632451	0.6477174	
+52	FGR	1	60.1	0.1329374	0.1330951	0.006300789	0.6646872	
+53	FGRP	1	60.1	0.1329575	0.1333974	0.006351370	0.6647875	
+54	RSF	1	60.1	0.1304837	0.1304232	0.006447235	0.6524187	
 
+```{r}
+b <- agg$ibs
+b_long <- cbind(
+  b[c("model", "cause", "time")],
+  as.data.frame(b$x)
+)
 
+b_long[(b_long["time"] == tail(times, 1) & b_long["cause"] == 1),]
+
+```
+205	csCPH	1	255.1	0.1549562	0.1563653	0.005364472	0.7747812	
+206	DeepHit	1	255.1	0.2037012	0.2026898	0.002554313	1.0185059	
+207	DeSurv	1	255.1	0.1549262	0.1534503	0.003780129	0.7746310	
+208	FGR	1	255.1	0.1543984	0.1551296	0.005294261	0.7719921	
+209	FGRP	1	255.1	0.1545291	0.1557539	0.004948319	0.7726457	
+210	RSF	1	255.1	0.1550545	0.1558065	0.003003431	0.7752723
 ```{r}
 times
 ```
-
 ```{r}
 tab <- summarize_out_of_sample(res_rmlt, num_causes = 2, times = max(times))
 
@@ -479,6 +509,7 @@ agg <- aggregate_out_of_sample(tab, metrics = c("cidx_pec"))
 plot_out_of_sample(agg, metrics = c("cidx_pec"),
                    cause = 1, plot_tau = TRUE)
 ```
+
 
 ```{r, echo=TRUE}
 a <- agg[["cidx_pec"]]
@@ -489,13 +520,18 @@ a_long <- cbind(
 
 a_long[a_long["cause"] == 1,]
 ```
-
+1	csCPH	1	255.1	0.6268687	0.6229288	0.01524557	3.134344	
+2	DeepHit	1	255.1	0.5194970	0.5122720	0.02188265	2.597485	
+3	DeSurv	1	255.1	0.6373451	0.6434320	0.01577058	3.186725	
+4	FGR	1	255.1	0.6319614	0.6335643	0.01327328	3.159807	
+5	FGRP	1	255.1	0.6325966	0.6352941	0.01239639	3.162983	
+6	RSF	1	255.1	0.6326152	0.6274151	0.01541903	3.163076	
 ```{r}
 library(jsonlite)
 
 data_root <- "../BenchResults"
 dataset   <- "METABRIC"
-model     <- "DeSurv"
+model     <- "DeepHit"
 
 for (i in seq_len(outer_folds)) {
   
