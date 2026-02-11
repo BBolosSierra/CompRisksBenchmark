@@ -197,6 +197,7 @@ ggplot(status_pct, aes(x = "", y = percent, fill = status)) +
 ```
 
 
+
 ### 4) Synthetic data generation 
 
 #### 4.1) Inspired by the DeepHit paper
@@ -323,347 +324,332 @@ library(tidyverse)
 library(riskCommunicator)
 ```
 ```{r}
-print(framingham, width = Inf)
+framingham
 ```
+
+```{r}
+fr <- framingham[complete.cases(framingham),]
+fr
+```
+
+```{r}
+table(framingham$DEATH) / nrow(framingham)* 100
+```
+
+```{r}
+table(fr$DEATH) / nrow(fr)* 100
+```
+
+Framingham is tricky because we have multiple events that can happen to the same individual. For a competing risk study, we need mutually exclusive first events. 
 
 
 ```{r}
-data("framingham")
+df <- framingham
 
-#documentation 
-#all coding manuals
-#https://biolincc.nhlbi.nih.gov/studies/framcohort/Data_Coding_Manuals/
-#coding manual for cohort exams 1-7 "Exams 1-7 (PDF - 94.3 KB)":
-#https://biolincc.nhlbi.nih.gov/media/studies/framcohort/Data_Coding_Manuals/Exams%201-7.pdf?link_time=2025-10-04_12:07:00.239925
-#https://biolincc.nhlbi.nih.gov/media/studies/framcohort/An_Epidemiological_Investigation_of_Cardiovascular_Disease_(Section_36).pdf?link_time=2025-10-04_12:04:17.168147
-#R documentation:
-#https://search.r-project.org/CRAN/refmans/riskCommunicator/html/framingham.html
+cens <- df$TIMEDTH 
 
-###view the dataset###
-print(framingham, width = Inf)
-view(framingham)
-#Variables of the framingham dataset (Note: Unless otherwise specified, the source of variable coding is the manual.)
-
-#Creating factor variables or decoding variables for demographics
-
-#PID RANDID : RANDOM ID NUMBER TO PRESERVE CONFIDENTIALITY 
- #Unique identification number for each participant. Values range from 2448-999312. (R documentation)
-fram_processed <- framingham
-fram_processed$RANDID <- as.character(framingham$RANDID)
-
-#AGE 
-#Age at exam (years). Values range from 32-81. (R documentation)
-#Look at the distribution of age
-fram_processed %>% ggplot() + aes(x= AGE) + geom_bar()
-min(fram_processed$AGE)
-max(fram_processed$AGE)
+t1 <- ifelse(df$ANYCHD == 1L, df$TIMECHD,  cens)
+t2 <- ifelse(df$STROKE == 1L,  df$TIMESTRK, cens)
 
 
-fram_processed$Agegr <- fram_processed$AGE
-
-for (i in 1:length(fram_processed$Agegr)){
-  
-  if(fram_processed[i,"AGE"]>= 32 & fram_processed[i,"AGE"] < 45) {
-    fram_processed[ i,"Agegr"] <- 1
-} else {
-  
-  if(fram_processed[i,"AGE"]>= 45 & fram_processed[i,"AGE"] < 55){
-    fram_processed[i,"Agegr"]  <- 2
-} else {
-  
-  if(fram_processed[i,"AGE"] >= 55 & fram_processed[i,"AGE"] < 65){
-    fram_processed[i,"Agegr"] <- 3 
-} else{
-  
-  if(fram_processed[i,"AGE"] >= 65 & fram_processed[i,"AGE"] < 75){
-    fram_processed[i,"Agegr"] <- 4
-} else{
-  
-  fram_processed[i,"Agegr"]  <- 5
-}
-}
-}
-}
-}
-
-fram_processed$Agegr <- factor(fram_processed$Agegr, levels = c("1", "2", "3", "4", "5"),
-                               labels = c("Age_gr1","Age_gr2","Age_gr3","Age_gr4","Age_gr5"))
-
-#SEX
- #0001  MAN 
- #0002  WOMAN 
-#Creating a factor variable with labels for SEX
-fram_processed$SEX <- factor(fram_processed$SEX, levels = c("1", "2"),
-                         labels = c("male", "female"))
-#educ EDUCATION  (grouped) 
- #1  8TH GRADE OR LESS 
- #2  HIGH SCHOOL, NOT GRADUATE 
- #3  HIGH SCHOOL GRADUATE 
- #4  COLLEGE, NOT GRADUATE 
- #5  COLLEGE GRADUATE 
- #6  POST GRADUATE, BUSINESS COLLEGE, NURSING SCHOOL, MUSIC SCHOOL, ART SCHOOL 
- # 1 + 2 -> 1 8th grade or less, High school, not graduate
- # 3 ->  2 High school graduate
- # 4 -> 3 College, not graduate
- # 5 +6 -> 4 College education
-
-fram_processed$educ <- factor(framingham$educ, levels = c("1", "2", "3", "4"),
-                              labels = c ("Elementary", "HS_grad", "College_notgrad", "College_grad"))
-
-#TIME
- #Number of days since baseline exam. Values range from 0-4854. (R documentation)
-#PERIOD
- #Examination Cycle. 1 = Period 1, 2 = Period 2, 3 = Period 3. (R documentation)
-fram_processed$PERIOD <- factor(framingham$PERIOD, levels =  c("1", "2", "3"),
-                             labels = c("P1", "P2", "P3"))
-
-#DEATH 
- #Death from any cause. 0 = Did not occur during followup, 1 = Did occur during followup. (R documentation)
-fram_processed$DEATH <- factor(fram_processed$DEATH, levels = c("0", "1"),
-                               labels = c("not_occur", "occur"))
-
-#TIMEAP
- #Number of days from Baseline exam to first Angina during the followup or Number of days from Baseline to censor date. 
- #Censor date may be end of followup, death or last known contact date if subject is lost to followup. (R documentation)
-#TIMEMI
- #Number of days from Baseline exam to first HOSPMI event during followup or Number of days from Baseline to censor date. 
- #Censor date may be end of followup, death or last known contact date if subject is lost to followup. (R documentation)
-#TIMEMIFC
- #Number of days from Baseline exam to first MI_FCHD event during followup or Number of days from Baseline to censor date. 
- #Censor date may be end of followup, death or last known contact date if subject is lost to followup. (R documentation)
-#TIMECHD
- #Number of days from Baseline exam to first ANYCHD event during followup or Number of days from Baseline to censor date. 
- #Censor date may be end of followup, death or last known contact date if subject is lost to followup. (R documentation)
-#TIMESTRK
- #Number of days from Baseline exam to first STROKE event during followup or Number of days from Baseline to censor date. 
- #Censor date may be end of followup, death or last known contact date if subject is lost to followup. (R documentation)
-#TIMECVD
- #Number of days from Baseline exam to first CVD event during followup or Number of days from Baseline to censor date. 
- #Censor date may be end of followup, death or last known contact date if subject is lost to followup. (R documentation)
-#TIMEDTH
- #Number of days from Baseline exam to death if occurring during followup or Number of days from Baseline to censor date. 
- #Censor date may be end of followup, or last known contact date if subject is lost to followup. (R documentation)
-#TIMEHYP
- #Number of days from Baseline exam to first HYPERTEN event during followup or Number of days from Baseline to censor date. 
- #Censor date may be end of followup, death or last known contact date if subject is lost to followup. (R documentation)
+time <- pmin(t1, t2)
+status <- integer(nrow(df))
 
 
+c1 <- df$ANYCHD == 1 & (t1 < t2 | (t1 == t2 & df$STROKE == 0))
+c2 <- df$STROKE == 1 & (t2 < t1 | (t2 == t1 & df$ANYCHD == 0))
 
-#############################################################################
-#Creating factor variables or decoding variables for risk factors
+status[c1] <- 1
+status[c2] <- 2
 
-#TOTCHOL: BLOOD ANALYSIS:  SERUM CHOLESTEROL, IN MG/100 ML 
-#Serum Total Cholesterol (mg/dL). Values range from 107-696. (R documentation)
+status
 
-#SYSBP Systolic Blood Pressure (mean of last two of three measurements) (mmHg). Values range from 83.5-295. (R documentation)
-#PRESSURE:  ADMISSION, SYSTOLIC, EXAM 1 IN MM HG
-#BLOOD PRESSURE:  FIRST EXAMINER, SYSTOLIC, EXAM 1 IN MM HG
-#BLOOD PRESSURE:  SECOND EXAMINER, SYSTOLIC, EXAM 1 IN MM HG
+ties_both <- df$ANYCHD == 1L & df$STROKE == 1L & t1 == t2
 
-#DIABP 
-#BLOOD PRESSURE:  ADMISSION, DIASTOLIC, EXAM 1 IN MM HG 
-#BLOOD PRESSURE:  FIRST EXAMINER, DIASTOLIC, EXAM 1 IN MM HG 
-#BLOOD PRESSURE:  SECOND EXAMINER, DIASTOLIC, EXAM 1 IN MM HG
+any(ties_both)
 
-#CURSMOKE
-#Current cigarette smoking at exam. 0 = Not current smoker, 1 = Current smoker (R documentation)
-fram_processed$CURSMOKE <- factor(fram_processed$CURSMOKE, levels = c("0", "1"),
-                             labels = c("Not_smoker", "smoker"))
+# if tie then we do not know...
+status[ties_both] <- NA_integer_
 
-#CIGPDAY
-#Number of cigarettes smoked each day. 0 = Not current smoker. Values range from 0-90 cigarettes per day. (R documentation)
+framingham[ties_both,]
 
-#BMI
-#Body Mass Index, weight in kilograms/height meters squared. Values range from 14.43-56.8.(R documentation)
+```
+```{r}
+framingham_cr <- df
+framingham_cr$CR_time   <- time
+framingham_cr$CR_status <- status
 
-#DIABETES
-#Diabetic according to criteria of first exam treated or first exam with casual glucose of 200 mg/dL or more. 
-#0 = Not a diabetic, 1 = Diabetic. (R documentation)
-fram_processed$DIABETES <- factor(fram_processed$DIABETES, levels = c("0", "1"),
-                                  labels = c("Not_diabetic", "diabetic"))
+keep_vars <- c(
+  "RANDID",
+  "SEX",
+  "TOTCHOL",
+  "AGE",
+  "SYSBP",
+  "DIABP",
+  "CURSMOKE",
+  "CIGPDAY",
+  "BMI",
+  "DIABETES",
+  "BPMEDS",
+  "HEARTRTE",
+  "GLUCOSE",
+  "educ",
+  "PREVCHD",
+  "PREVAP",
+  "PREVMI",
+  "PREVSTRK",
+  "PREVHYP",
+  "HDLC",
+  "LDLC",
+  "CR_time",
+  "CR_status"
+)
 
-#BPMEDS
-#Use of Anti-hypertensive medication at exam. 0 = Not currently used, 1 = Current use. (R documentation)
-fram_processed$BPMEDS <- factor(fram_processed$BPMEDS, levels = c("0", "1"),
-                                  labels = c("Not_used", "used"))
+fr <- framingham_cr[, keep_vars]
+```
 
-#HEARTRTE
-#Heart rate (Ventricular rate) in beats/min. Values range from 37-220. (R documentation)
+```{r}
+f_cc <- fr[complete.cases(fr),]
+f_cc
+```
+```{r}
+f_cc$SEX <- as.factor(f_cc$SEX)
+f_cc$CURSMOKE <- as.factor(f_cc$CURSMOKE)
+f_cc$DIABETES <- as.factor(f_cc$DIABETES)
+f_cc$BPMEDS <- as.factor(f_cc$BPMEDS)
+f_cc$educ <- as.factor(f_cc$educ)
+f_cc$PREVCHD <- as.factor(f_cc$PREVCHD)
+f_cc$PREVAP <- as.factor(f_cc$PREVAP)
+f_cc$PREVMI <- as.factor(f_cc$PREVMI)
+f_cc$PREVSTRK <- as.factor(f_cc$PREVSTRK)
+f_cc$PREVHYP <- as.factor(f_cc$PREVHYP)
 
-#GLUCOSE
-#Casual serum glucose (mg/dL). Values range from 39-478. (R documentation)
-
-#HDLC
-#High Density Lipoprotein Cholesterol (mg/dL). Available for Period 3 only. Values range from 10-189. (R documentation)
-
-#LDLC
-#Low Density Lipoprotein Cholesterol (mg/dL). Available for Period 3 only. Values range from 20-565. (R documentation)
-
-#PREVCHD
-#Prevalent Coronary Heart Disease defined as pre-existing Angina Pectoris, Myocardial Infarction (hospitalized, silent or unrecognized), or Coronary Insufficiency (unstable angina). 
-#0 = Free of disease, 1 = Prevalent disease. (R documentation)
-fram_processed$PREVCHD <- factor(fram_processed$PREVCHD, levels = c("0", "1"),
-                             labels = c("Free of disease", "disease"))
-#PREVAP
-#Prevalent Angina Pectoris at exam. 0 = Free of disease, 1 = Prevalent disease.(R documentation)
-fram_processed$PREVAP <- factor(fram_processed$PREVAP, levels = c("0", "1"),
-                             labels = c("Free of disease", "disease"))
-
-#PREVMI
-#Prevalent Myocardial Infarction. 0 = Free of disease, 1 = Prevalent disease. (R documentation)
-fram_processed$PREVMI <- factor(fram_processed$PREVMI, levels = c("0", "1"),
-                            labels = c("Free of disease", "disease"))
-
-#PREVSTRK
-#Prevalent Stroke. 0 = Free of disease, 1 = Prevalent disease.(R documentation)
-fram_processed$PREVSTRK <- factor(fram_processed$PREVSTRK, levels = c("0", "1"),
-                            labels = c("Free of disease", "disease"))
-
-#PREVHYP
-#Prevalent Hypertensive. Subject was defined as hypertensive if treated or if second exam at which mean systolic was >=140 mmHg or mean Diastolic >=90 mmHg.
-#0 = Free of disease, 1 = Prevalent disease. (R documentation)
-fram_processed$PREVHYP <- factor(fram_processed$PREVHYP, levels = c("0", "1"),
-                              labels = c("Free of disease", "disease"))
-
-
-
-#########################################################
-#Creating factor variables for events
-#Heart disease
-#ANGINA 
-#Angina Pectoris. 0 = Did not occur during followup, 1 = Did occur during followup. (R documentation)
-fram_processed$ANGINA <- factor(fram_processed$ANGINA, levels = c("0", "1"),
-                             labels = c("not_occurred", "event"))
-
-#HOSPMI 
-#Hospitalized Myocardial Infarction. 0 = Did not occur during followup, 1 = Did occur during followup. (R documentation)
-fram_processed$HOSPMI <- factor(fram_processed$HOSPMI, levels = c("0", "1"),
-                            labels = c("not_occurred", "event"))
-
-#MI_FCHD
-#Hospitalized Myocardial Infarction or Fatal Coronary Heart Disease.
-#0 = Did not occur during followup, 1 = Did occur during followup. (R documentation)
-fram_processed$MI_FCHD <- factor(fram_processed$MI_FCHD, levels = c("0", "1"),
-                            labels = c("not_occurred", "event"))
-
-#ANYCHD
-#Angina Pectoris, Myocardial infarction (Hospitalized and silent or unrecognized), Coronary Insufficiency (Unstable Angina), or Fatal Coronary Heart Disease. 
-#0 = Did not occur during followup, 1 = Did occur during followup. (R documentation)
-fram_processed$ANYCHD <- factor(fram_processed$ANYCHD, levels = c("0", "1"),
-                             labels = c("not_occurred", "event"))
-
-
-#Stroke
-#STROKE 
-#Atherothrombotic infarction, Cerebral Embolism, Intracerebral Hemorrhage, or Subarachnoid Hemorrhage or Fatal Cerebrovascular Disease.
-#0 = Did not occur during followup, 1 = Did occur during followup. (R documentation)
-fram_processed$STROKE <- factor(fram_processed$STROKE, levels = c("0", "1"),
-                            labels = c("not_occurred", "event"))
-
-#CVD 
-#Myocardial infarction (Hospitalized and silent or unrecognized), Fatal Coronary Heart Disease, Atherothrombotic infarction, 
-#Cerebral Embolism, Intracerebral Hemorrhage, or Subarachnoid Hemorrhage or Fatal Cerebrovascular Disease. 
-#0 = Did not occur during followup, 1 = Did occur during followup. (R documentation)
-fram_processed$CVD <- factor(fram_processed$CVD, levels = c("0", "1"),
-                            labels = c("not_occurred", "event"))
-
-#High blood pressure
-#HYPERTEN 
-#Hypertensive. Defined as the first exam treated for high blood pressure or second exam in which either Systolic is 6 140 mmHg or Diastolic 6 90mmHg. 
-#0 = Did not occur during followup, 1 = Did occur during followup. (R documentation)
-framingham$HYPERTEN <- factor(framingham$HYPERTEN, levels = c("0", "1"),
-                         labels = c("not_occurred", "event"))
-
-
-
-
-################################################################
-#Descriptive Statistics
-#Systolic Blood Pressure#
-ggplot(data= framingham)+ geom_point(mapping = aes(x= TIME, y = SYSBP))
-
-fram_processed %>% 
-ggplot() + 
-aes(x = SYSBP,
-    colour = SEX) +
-geom_bar() +
-facet_wrap(~PERIOD)
-
-#Diastolic Blood Pressure#
-ggplot(data= framingham)+ geom_point(mapping = aes(x= TIME, y = DIABP))+
-  facet_wrap(~SEX, nrow =1)
-
-fram_processed %>% 
-  ggplot() + 
-  aes(x = DIABP,
-      colour = SEX) +
-  geom_bar() +
-  facet_wrap(~PERIOD)
-
-
-#Heart rate by Prevalent Coronary Heart Disease defined as pre-existing Angina Pectoris,
-#Myocardial Infarction (hospitalized, silent or unrecognized), or Coronary Insufficiency
-#and PERIOD
-fram_processed %>% 
- ggplot() +
-  aes(x= HEARTRTE) +
-geom_boxplot(width = 0.6, colour = "red") +
-facet_wrap(~PREVCHD ~PERIOD) 
-
-
-#Heart rate by Prevalent Angina Pectoris at exam
-#and PERIOD
-fram_processed %>% 
-  ggplot() +
-  aes(x= HEARTRTE) +
-  geom_boxplot(width = 0.6, colour = "blue") +
-  facet_wrap(~PREVAP ~PERIOD) 
-
-#Casual serum glucose by SEX and PERIOD
-fram_processed %>% 
-  ggplot() +
-  aes(x= GLUCOSE) +
-  geom_boxplot(width = 0.6, colour = "blue") +
-  facet_wrap(~SEX ~PERIOD) 
-
-#Casual serum glucose by SEX and PERIOD and DIABETES
-fram_processed %>% 
-  ggplot() +
-  aes(x= GLUCOSE) +
-  geom_boxplot(width = 0.6, colour = "blue") +
-  facet_wrap(~SEX ~PERIOD ~DIABETES) 
+f_cc$CR_time <- f_cc$CR_time/30.417
 
 ```
 
 ```{r}
-library(lme4)
-fram_coxmodel <- coxph(Surv(TIMECVD) ~ AGE + CURSMOKE + DIABETES + educ + PREVCHD, data = fram_processed)
-summary(fram_coxmodel)
+# Create the table
+summary_table <- f_cc[, 2:ncol(f_cc)] %>% 
+tbl_summary(
+  by = CR_status,
+  statistic = list(all_continuous() ~ "{mean} ({sd})",
+                   all_categorical() ~ "{n} ({p}%)"
+))
 
-
-#Competing Risk model
-#case identifier RANDID and Timeline variable; preparation for the counts
-
-fram_time <- with(fram_processed, ifelse(CVD== 1, TIMECVD, TIME))
-fram_status <- with(fram_processed, ifelse(CVD== 1, 1, as.numeric(DEATH)))
-fram_status <- factor(fram_status, levels = c("1", "2"),
-                         labels = c("CVD_or_censor", "death"))
-#Table for the counts
-fram_count <- tibble(RANDID = fram_processed$RANDID, time = fram_time, stat = fram_status)
-
-#Table with start, stop data for each subject
-#Create time intervals from baseline and the follow-up taking into account the vital status
+# Covert into latex
+latex_code <- summary_table %>%
+  as_kable(format = "latex", booktabs = TRUE, caption = "Summary Table by Outcome", label = "tab:summary")
 
 ```
 
 ```{r}
-table(framingham$DEATH, useNA="ifany")
+summary_table
 ```
 
-Need to define the competing risk event 
 
 ### 6) SEER
 
+
+```{r}
+file_path = "../../../../../Volumes/Expansion/SEER_v1/export.txt"
+file.exists(file_path)
+
+seer = read.delim(file_path, header = FALSE, sep = "\t", 
+                  na = c("", "NA", "Blank(s)", "Unknown"))
+
+```
+
+
+```{r}
+dic_path = "../../../../../Volumes/Expansion/SEER_v1/export.dic"
+dic_lines <- readLines(dic_path, warn = FALSE)
+dic_lines[1:min(30, length(dic_lines))]
+```
+
+```{r}
+m <- regexec("^Var([0-9]+)Name=(.*)$", dic_lines)
+r <- regmatches(dic_lines, m)
+
+vars <- r[lengths(r) > 0]
+vars_df <- data.frame(
+  var_num = as.integer(vapply(vars, `[[`, "", 2)),
+  var_name = trimws(vapply(vars, `[[`, "", 3)),
+  stringsAsFactors = FALSE
+)
+
+cols <- vars_df$var_name
+colnames(seer) <- cols
+```
+
+
+```{r}
+seer
+```
+
+
+
+
+```{r}
+pct_missing <- 100 * colMeans(is.na(seer))
+pct_missing
+```
+```{r}
+df <- seer[, (colMeans(is.na(seer)) * 100) < 40, drop = FALSE]
+
+
+setdiff(colnames(seer), colnames(df))
+```
+
+```{r}
+colnames(df)
+```
+
+```{r}
+df1 = df[complete.cases(df),]
+
+df1
+```
+
+
+
+```{r}
+df1[, names(df1) %in% c("COD to site recode", "COD to site recode ICD-O-3 2023 Revision Expanded (1999+)")]
+```
+
+```{r}
+df1$Cmprsk_Status <- ifelse (df1$`COD to site recode` == "Alive", 0, 
+                             ifelse(df1$`COD to site recode` == "Breast", 1, 2))
+```
+
+```{r}
+table(df1$Cmprsk_Status)
+```
+
+```{r}
+table(df1$Cmprsk_Status) / (nrow(df1)) * 100
+```
+
+
+
+```{r}
+#table(df1$`LN Positive Axillary Level I-II Recode (2010+)`)
+```
+```{r}
+x <- df1$`LN Positive Axillary Level I-II Recode (2010+)` 
+
+is_num    <- grepl("^\\d+$", x)
+n_num     <- suppressWarnings(as.integer(ifelse(is_num, x, NA)))
+
+is_90plus <- grepl("^90\\s*or\\s*more", x, ignore.case = TRUE)
+is_neg    <- grepl("all .* negative|examined negative", x, ignore.case = TRUE)
+is_unk    <- grepl("not documented|not assessed|unknown", x, ignore.case = TRUE)
+is_pos    <- grepl("positive", x, ignore.case = TRUE)
+
+# 1) status
+status <- rep("Unknown", length(x))
+status[is_unk] <- "Unknown"
+status[is_neg] <- "Negative"
+status[is_num & !is.na(n_num) & n_num == 0] <- "Negative"
+status[is_num & !is.na(n_num) & n_num  > 0] <- "Positive"
+status[is_pos | is_90plus] <- "Positive"
+
+df1$`LN Status`<- factor(status, levels = c("Negative","Positive","Unknown"))
+
+# 2) numeric lower bound 
+n_lb <- integer(length(x)) 
+
+n_lb[is_num & !is.na(n_num)] <- n_num[is_num & !is.na(n_num)]
+n_lb[is_neg]    <- 0
+n_lb[is_90plus] <- 90
+
+pos_no_count <- (df1$nodes_pos_status == "Positive") & !(is_num | is_90plus)
+n_lb[pos_no_count] <- 1  #positive but count not enumerated =>1
+
+# unknown stays 0 but is separated by nodes_pos_status == "unknown"
+#df1$`N Positive Nodes` <- n_lb
+
+
+```
+
+
+```{r}
+df2 <- df1[complete.cases(df1),]
+df2
+```
+
+
+
+Remove redundant 
+
+```{r}
+redundant <- c("Sex", "Year of diagnosis", "Primary Site", "LN Positive Axillary Level I-II Recode (2010+)", 
+               "Vital status recode (study cutoff used)", "SEER other cause of death classification", 
+               "SEER cause-specific death classification", "COD to site recode", 
+               "COD to site recode ICD-O-3 2023 Revision Expanded (1999+)", "Site recode ICD-O-3/WHO 2008", "Breast - Adjusted AJCC 6th T (1988-2015)", "Breast - Adjusted AJCC 6th N (1988-2015)", "Breast - Adjusted AJCC 6th M (1988-2015)")
+```
+
+
+```{r}
+df2 <- df2[, !names(df2) %in% redundant]
+```
+
+```{r}
+df2
+```
+```{r}
+df2$`Histologic Type ICD-O-3` <- as.character(df2$`Histologic Type ICD-O-3`)
+df2$`Survival months` <- as.numeric(df2$`Survival months`)
+df2$Cmprsk_Status     <- as.integer(df2$Cmprsk_Status)
+```
+
+```{r}
+table(df2$`Histologic Type ICD-O-3`)
+```
+That info corresponds with: https://seer.cancer.gov/icd-o-3/sitetype.icdo3.20220429.pdf 
+Too much detail
+
+```{r}
+df2 <- df2[, !names(df2) %in% c("Histologic Type ICD-O-3")]
+```
+
+
+```{r}
+table(df$Laterality)
+```
+
+```{r}
+keep = c("Right - origin of primary", "Left - origin of primary")
+df2$Laterality <- ifelse(df2$Laterality %in% keep, as.character(df2$Laterality), "Other")
+
+table(df2$Laterality)
+```
+
+
+```{r}
+
+# Create the table
+summary_table <- df2[, 2:ncol(df2)] %>% 
+tbl_summary(
+  by = Cmprsk_Status,
+  statistic = list(all_continuous() ~ "{mean} ({sd})",
+                   all_categorical() ~ "{n} ({p}%)"
+))
+
+# Covert into latex
+latex_code <- summary_table %>%
+  as_kable(format = "latex", booktabs = TRUE, caption = "Summary Table by Outcome", label = "tab:summary")
+
+```
+
+```{r}
+summary_table
+```
+
+
+```{r}
+table(df2$Cmprsk_Status) / (nrow(df2)) * 100
+```
 
 ### sksurv in python has load_bmt and load_cgvhd with low sample size but competing risks 
 
