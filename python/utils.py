@@ -429,6 +429,8 @@ def run_all_models(
     
     rng = np.random.default_rng(seed)
 
+    perm_by_model = {m: [] for m in models}
+    names_by_model = {}
     for model in models:
         for v in range(1, outer_folds + 1):
             fold_dir_model = base / model / f"outer_{v}"
@@ -470,6 +472,37 @@ def run_all_models(
                 cif_vec = df_cif["cif"].to_numpy()
                 out = np.empty((n, K, Tm), dtype=float)
                 out[row_index, cause_index, time_index] = cif_vec
+            
+            perm_path = fold_dir_model / "perm_importance.json"
+            if perm_path.exists():
+                d = json.loads(perm_path.read_text())
+
+                imp = np.asarray(d["imp_pooled"], dtype=float)
+                err = np.asarray(d.get("imp_std_between_imp", np.zeros_like(imp)), dtype=float)
+
+                names = np.asarray([str(x) for x in d["colnames"]], dtype=object)
+
+                # collect for across-fold plot
+                perm_by_model[model].append(imp)
+                names_by_model.setdefault(model, names)
+
+                top_k = 10
+                idx = np.argsort(-imp)[:top_k]
+
+                names_top = names[idx]
+                imp_top = imp[idx]
+                err_top = err[idx]
+
+                order = np.argsort(imp_top)
+
+                plt.figure(figsize=(10, max(4, 0.30 * top_k)))
+                plt.barh(np.arange(top_k), imp_top[order], xerr=err_top[order])
+                plt.yticks(np.arange(top_k), names_top[order])
+                plt.xlabel("ΔIBS = mean(IBS_perm − IBS_base)  (higher = more important)")
+                plt.title(f"{model} permutation importance (ΔIBS) — fold {v}")
+                plt.grid(True, axis="x", alpha=0.3)
+                plt.tight_layout()
+                plt.show()
 
             ## plot random curvees
             if sample_curves:
@@ -511,6 +544,33 @@ def run_all_models(
                 compute_brier=True,
             )
             results[model][v - 1] = res_fold
+
+        if len(perm_by_model[model]) > 0:
+            M = np.stack(perm_by_model[model], axis=0)  # (V, p)
+            imp_mean = M.mean(axis=0)
+            imp_std_folds = M.std(axis=0, ddof=1) if M.shape[0] > 1 else np.zeros_like(imp_mean)
+
+            names = names_by_model[model]
+            if len(names) != len(imp_mean):
+                names = np.asarray([f"x{j}" for j in range(len(imp_mean))], dtype=object)
+
+            top_k = 10
+            idx = np.argsort(-imp_mean)[:top_k]
+
+            names_top = names[idx]
+            mean_top = imp_mean[idx]
+            err_top = imp_std_folds[idx]
+
+            order = np.argsort(mean_top)
+
+            plt.figure(figsize=(10, max(4, 0.30 * top_k)))
+            plt.barh(np.arange(top_k), mean_top[order], xerr=err_top[order])
+            plt.yticks(np.arange(top_k), names_top[order])
+            plt.xlabel("Mean ΔIBS across outer folds")
+            plt.title(f"{model} permutation importance (mean ΔIBS) across folds")
+            plt.grid(True, axis="x", alpha=0.3)
+            plt.tight_layout()
+            plt.show()
 
     return results
 
@@ -645,7 +705,6 @@ def plot_out_of_sample(agg, metric="cidx", cause=None):
     ax.grid(True, which="both", alpha=0.3)
     plt.tight_layout()
     plt.show()
-
 
 
 ##### this needs to be now adapted to imputation, so it actually does not work at the minute
