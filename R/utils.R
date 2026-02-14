@@ -74,10 +74,12 @@ create_nested_splits <- function(df,
 
   # ids might be given or not
   if (!is.null(id_col)) {
-    df$row_id <- df[[id_col]]
+    #as character always to aavoid collisions
+    df$row_id <- as.character(df[[id_col]])
     df[[id_col]] <- NULL
+    
   } else {
-    df$row_id <- seq_len(nrow(df))
+    df$row_id <- as.character(seq_len(nrow(df)))
   }
   
   # get the features cols

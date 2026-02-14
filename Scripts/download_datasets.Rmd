@@ -162,6 +162,28 @@ ggplot(status_pct, aes(x = "", y = percent, fill = status)) +
   theme_void() +
   theme(legend.title = element_blank())
 ```
+```{r}
+hd
+```
+```{r}
+# Create the table
+summary_table <- hd[, 2:ncol(hd)] %>% 
+tbl_summary(
+  by = status,
+  statistic = list(all_continuous() ~ "{mean} ({sd})",
+                   all_categorical() ~ "{n} ({p}%)"
+))
+
+# Covert into latex
+latex_code <- summary_table %>%
+  as_kable(format = "latex", booktabs = TRUE, caption = "Summary Table by Outcome", label = "tab:summary")
+
+```
+
+```{r}
+summary_table
+```
+
 
 ### 3) PBC 
 
@@ -196,6 +218,46 @@ ggplot(status_pct, aes(x = "", y = percent, fill = status)) +
   theme(legend.title = element_blank())
 ```
 
+```{r}
+pbc_c <- pbc[complete.cases(pbc),]
+
+pbc_c
+```
+```{r}
+nrow(pbc)
+
+```
+```{r}
+cols <- c("ascites", "hepato", "spiders", "stage")
+for (nm in cols) pbc_c[[nm]] <- factor(pbc_c[[nm]])
+
+```
+```{r}
+pbc_c
+```
+
+
+```{r}
+# Create the table
+summary_table <- pbc_c[, 2:ncol(pbc_c)] %>% 
+tbl_summary(
+  by = status,
+  statistic = list(all_continuous() ~ "{mean} ({sd})",
+                   all_categorical() ~ "{n} ({p}%)"
+))
+
+# Covert into latex
+latex_code <- summary_table %>%
+  as_kable(format = "latex", booktabs = TRUE, caption = "Summary Table by Outcome", label = "tab:summary")
+
+```
+
+```{r}
+summary_table
+```
+```{r}
+table(pbc_c$status) / nrow(pbc_c) * 100
+```
 
 
 ### 4) Synthetic data generation 
@@ -342,43 +404,75 @@ table(fr$DEATH) / nrow(fr)* 100
 
 Framingham is tricky because we have multiple events that can happen to the same individual. For a competing risk study, we need mutually exclusive first events. 
 
+I do not fully get the "TIME" variable. 
+
+We have 2 options: 
+1) Modeling the time-to-CVD event as cause 1, and any other death as cause 2. 
+2) Separating between cerebrovascular (STROKE) as cause 1 and cardiovascular (ANYCHD) as cause 2.
+
 
 ```{r}
 df <- framingham
 
-cens <- df$TIMEDTH 
-
-t1 <- ifelse(df$ANYCHD == 1L, df$TIMECHD,  cens)
-t2 <- ifelse(df$STROKE == 1L,  df$TIMESTRK, cens)
-
-
-time <- pmin(t1, t2)
-status <- integer(nrow(df))
-
-
-c1 <- df$ANYCHD == 1 & (t1 < t2 | (t1 == t2 & df$STROKE == 0))
-c2 <- df$STROKE == 1 & (t2 < t1 | (t2 == t1 & df$ANYCHD == 0))
-
-status[c1] <- 1
-status[c2] <- 2
-
-status
-
-ties_both <- df$ANYCHD == 1L & df$STROKE == 1L & t1 == t2
-
-any(ties_both)
-
-# if tie then we do not know...
-status[ties_both] <- NA_integer_
-
-framingham[ties_both,]
-
+# then the competing risk is an event before death of the cvd. 
+table(df$DEATH, df$CVD)
 ```
+
 ```{r}
+df[, c("TIME", "TIMECVD", "CVD", "TIMEDTH", "DEATH")]
+```
+
+
+```{r}
+df <- framingham
+
+t1 <- df$TIMECVD
+t2 <- df$TIMEDTH
+
+n <- nrow(df)
+status <- integer(n) 
+
+# c1 if cardiovascular event occurred before death or at the same time as death (being CVD the cause of death)
+#c1 <- df$CVD == 1 & df$DEATH == 0 & (is.na(t2) | t1 <= t2)
+# c2 if death that is not CVD occurred before any event of CVD
+#c2 <- df$DEATH == 1 & (is.na(t1) | t2 < t1)
+
+# 1) CVD occurred first
+status[df$CVD == 1 & (df$DEATH == 0 | is.na(t2) | t1 <= t2)] <- 1
+# 2) Death first when no CVD has occurred
+status[df$DEATH == 1 & df$CVD == 0] <- 2
+# They are tied, so that death and CVD event ocurred at the same time
+# Meaning that death is due to CVD. Then CVD is assigned.
+tie <- df$DEATH == 1 & df$CVD == 1 & !is.na(t1) & !is.na(t2) & (t1 == t2)
+status[tie] <- 1
+
+# time for the event that occurred first
+time <- rep(NA_real_, n)
+time[status == 1] <- t1[status == 1]
+time[status == 2] <- t2[status == 2]
+
+cens <- status == 0
+time[cens] <- pmin(t1[cens], t2[cens], na.rm = TRUE)
+
+#status[c1] <- 1
+#status[c2] <- 2
+
 framingham_cr <- df
 framingham_cr$CR_time   <- time
 framingham_cr$CR_status <- status
 
+```
+
+Double checking the events
+```{r}
+framingham_cr[, c("TIMECVD", "CVD", "TIMEDTH", "DEATH", "CR_time", "CR_status")]
+```
+
+```{r}
+any(is.na(framingham_cr$CR_time))
+```
+
+```{r}
 keep_vars <- c(
   "RANDID",
   "SEX",
@@ -428,6 +522,13 @@ f_cc$CR_time <- f_cc$CR_time/30.417
 
 ```
 
+
+
+
+```{r}
+table(f_cc$CR_status) * 100 / nrow(f_cc)
+```
+
 ```{r}
 # Create the table
 summary_table <- f_cc[, 2:ncol(f_cc)] %>% 
@@ -448,21 +549,22 @@ summary_table
 ```
 
 
+
 ### 6) SEER
 
 
 ```{r}
-file_path = "../../../../../Volumes/Expansion/SEER_v1/export.txt"
+file_path = "../../../../../Volumes/Expansion/SEER_v5/export.txt"
 file.exists(file_path)
 
 seer = read.delim(file_path, header = FALSE, sep = "\t", 
-                  na = c("", "NA", "Blank(s)", "Unknown"))
+                  na = c("", "NA", "Blank(s)", "Unknown", "Borderline/Unknown", "Unknown/unstaged", "UNK Stage"))
 
 ```
 
 
 ```{r}
-dic_path = "../../../../../Volumes/Expansion/SEER_v1/export.dic"
+dic_path = "../../../../../Volumes/Expansion/SEER_v5/export.dic"
 dic_lines <- readLines(dic_path, warn = FALSE)
 dic_lines[1:min(30, length(dic_lines))]
 ```
@@ -488,14 +590,12 @@ seer
 ```
 
 
-
-
 ```{r}
 pct_missing <- 100 * colMeans(is.na(seer))
 pct_missing
 ```
 ```{r}
-df <- seer[, (colMeans(is.na(seer)) * 100) < 40, drop = FALSE]
+df <- seer[, (colMeans(is.na(seer)) * 100) < 60, drop = FALSE]
 
 
 setdiff(colnames(seer), colnames(df))
@@ -511,127 +611,377 @@ df1 = df[complete.cases(df),]
 df1
 ```
 
+One by one column 
 
-
-```{r}
-df1[, names(df1) %in% c("COD to site recode", "COD to site recode ICD-O-3 2023 Revision Expanded (1999+)")]
-```
+Age, let's simplify it to three groups:
 
 ```{r}
-df1$Cmprsk_Status <- ifelse (df1$`COD to site recode` == "Alive", 0, 
-                             ifelse(df1$`COD to site recode` == "Breast", 1, 2))
-```
+table(df1$`Age recode with <1 year olds and 90+`)
 
-```{r}
-table(df1$Cmprsk_Status)
-```
+x <- as.character(df1$`Age recode with <1 year olds and 90+`)
 
-```{r}
-table(df1$Cmprsk_Status) / (nrow(df1)) * 100
-```
+lo <- as.numeric(sub("\\+.*$", "", sub("^([0-9]+).*", "\\1", x)))
 
+y <- cut(lo,
+         breaks = c(-Inf, 40, 69, Inf),
+         labels = c("15-40", "41-69", "70+"),
+         right = TRUE)
 
+table(y, useNA = "ifany")
 
-```{r}
-#table(df1$`LN Positive Axillary Level I-II Recode (2010+)`)
+df1$`Age recode with <1 year olds and 90+` <- y
+
 ```
 ```{r}
-x <- df1$`LN Positive Axillary Level I-II Recode (2010+)` 
-
-is_num    <- grepl("^\\d+$", x)
-n_num     <- suppressWarnings(as.integer(ifelse(is_num, x, NA)))
-
-is_90plus <- grepl("^90\\s*or\\s*more", x, ignore.case = TRUE)
-is_neg    <- grepl("all .* negative|examined negative", x, ignore.case = TRUE)
-is_unk    <- grepl("not documented|not assessed|unknown", x, ignore.case = TRUE)
-is_pos    <- grepl("positive", x, ignore.case = TRUE)
-
-# 1) status
-status <- rep("Unknown", length(x))
-status[is_unk] <- "Unknown"
-status[is_neg] <- "Negative"
-status[is_num & !is.na(n_num) & n_num == 0] <- "Negative"
-status[is_num & !is.na(n_num) & n_num  > 0] <- "Positive"
-status[is_pos | is_90plus] <- "Positive"
-
-df1$`LN Status`<- factor(status, levels = c("Negative","Positive","Unknown"))
-
-# 2) numeric lower bound 
-n_lb <- integer(length(x)) 
-
-n_lb[is_num & !is.na(n_num)] <- n_num[is_num & !is.na(n_num)]
-n_lb[is_neg]    <- 0
-n_lb[is_90plus] <- 90
-
-pos_no_count <- (df1$nodes_pos_status == "Positive") & !(is_num | is_90plus)
-n_lb[pos_no_count] <- 1  #positive but count not enumerated =>1
-
-# unknown stays 0 but is separated by nodes_pos_status == "unknown"
-#df1$`N Positive Nodes` <- n_lb
+df1$Sex <- ifelse(df1$Sex == "Female", 0, 1)
+df1$Sex <- as.factor(df1$Sex)
+```
 
 
+Year of diagnoses
+
+```{r}
+hist(df1$`Year of diagnosis`)
+```
+
+We drop year of diagnoses
+
+```{r}
+max(df1$`Year of diagnosis`)
+min(df1$`Year of diagnosis`)
+
+df1 <- df1[ , names(df1) != "Year of diagnosis", drop = FALSE]
 ```
 
 
 ```{r}
-df2 <- df1[complete.cases(df1),]
+table(df1$`Race and origin recode (NHW, NHB, NHAIAN, NHAPI, Hispanic)`)
+```
+```{r}
+table(df1$`Site recode ICD-O-3/WHO 2008`)
+```
+
+Drop the variable with all the same value
+
+```{r}
+df1 <- df1[ , names(df1) != "Site recode ICD-O-3/WHO 2008", drop = FALSE]
+```
+
+
+```{r}
+table(df1$`Primary Site`)
+df1$`Primary Site` <- as.factor(df1$`Primary Site`)
+```
+
+
+Drop histology as it has too much unbalance
+
+```{r}
+table(df1$`Histologic Type ICD-O-3`)
+# too many unbalanced clases, we can remove it 
+df1 <- df1[ , names(df1) != "Histologic Type ICD-O-3", drop = FALSE]
+```
+
+```{r}
+table(df1$Laterality)
+```
+```{r}
+lat <- trimws(as.character(df1$Laterality))
+
+keep <- lat %in% c("Left - origin of primary", "Right - origin of primary")
+df2 <- df1[keep, , drop = FALSE]
+
 df2
 ```
 
-
-
-Remove redundant 
-
 ```{r}
-redundant <- c("Sex", "Year of diagnosis", "Primary Site", "LN Positive Axillary Level I-II Recode (2010+)", 
-               "Vital status recode (study cutoff used)", "SEER other cause of death classification", 
-               "SEER cause-specific death classification", "COD to site recode", 
-               "COD to site recode ICD-O-3 2023 Revision Expanded (1999+)", "Site recode ICD-O-3/WHO 2008", "Breast - Adjusted AJCC 6th T (1988-2015)", "Breast - Adjusted AJCC 6th N (1988-2015)", "Breast - Adjusted AJCC 6th M (1988-2015)")
-```
-
-
-```{r}
-df2 <- df2[, !names(df2) %in% redundant]
-```
-
-```{r}
-df2
-```
-```{r}
-df2$`Histologic Type ICD-O-3` <- as.character(df2$`Histologic Type ICD-O-3`)
-df2$`Survival months` <- as.numeric(df2$`Survival months`)
-df2$Cmprsk_Status     <- as.integer(df2$Cmprsk_Status)
-```
-
-```{r}
-table(df2$`Histologic Type ICD-O-3`)
-```
-That info corresponds with: https://seer.cancer.gov/icd-o-3/sitetype.icdo3.20220429.pdf 
-Too much detail
-
-```{r}
-df2 <- df2[, !names(df2) %in% c("Histologic Type ICD-O-3")]
-```
-
-
-```{r}
-table(df$Laterality)
-```
-
-```{r}
-keep = c("Right - origin of primary", "Left - origin of primary")
-df2$Laterality <- ifelse(df2$Laterality %in% keep, as.character(df2$Laterality), "Other")
+df2$Laterality <- ifelse(df2$Laterality == "Right - origin of primary", 0, 1)
+df2$Laterality <- as.factor(df2$Laterality)
 
 table(df2$Laterality)
 ```
 
 
 ```{r}
+table(df2$`CS Schema - AJCC 6th Edition`)
+```
 
+Drop the variable with all the same value
+
+```{r}
+df2 <- df2[ , names(df2) != "CS Schema - AJCC 6th Edition", drop = FALSE]
+```
+
+We either keep primary site or their labeled version... maybe for table summary is better the labled:
+
+```{r}
+df2 <- df2[ , names(df2) != "Primary Site", drop = FALSE]
+```
+
+
+```{r}
+table(df2$`Summary stage 2000 (1998-2017)`)
+```
+
+We have TNM separately and together, let's keep the summary:
+
+```{r}
+table(df2$`Breast - Adjusted AJCC 6th Stage (1988-2015)`)
+```
+```{r}
+df2 <- df2[ , !names(df2) %in% c("Breast - Adjusted AJCC 6th T (1988-2015)", 
+                              "Breast - Adjusted AJCC 6th N (1988-2015)", 
+                              "Breast - Adjusted AJCC 6th M (1988-2015)"), drop = FALSE]
+```
+
+
+
+```{r}
+table(df2$`Tumor Size Over Time Recode (1988+)`)
+```
+
+```{r}
+x <- df2$`Tumor Size Over Time Recode (1988+)`
+code <- as.integer(sub("^([0-9]+).*$", "\\1", x))
+mm <- code
+# the only number that should be there are from 0 to 400...
+mm[!(mm %in% 0:400)] <- NA_integer_
+
+mm[code == 990L] <- NA_integer_
+mm[code == 998L] <- NA_integer_
+mm[code == 999L] <- NA_integer_
+mm[code >= 401L & code <= 989L] <- NA_integer_
+
+df2$`Tumor Size Over Time Recode (1988+)` <- mm
+```
+```{r}
+df3 <- df2[complete.cases(df2),]
+```
+
+```{r}
+df3
+```
+
+
+
+```{r}
+df3 <- df3[ , !names(df3) %in% c("SEER cause-specific death classification", 
+                              "SEER other cause of death classification", 
+                              "COD to site recode ICD-O-3 2023 Revision Expanded (1999+)", 
+                              "Vital status recode (study cutoff used)"), drop = FALSE]
+```
+
+
+```{r}
+table(df3$`Total number of in situ/malignant tumors for patient`)
+table(df3$`Total number of benign/borderline tumors for patient`)
+```
+
+```{r}
+df3$`Total number of in situ/malignant tumors for patient` <- as.double(df3$`Total number of in situ/malignant tumors for patient`)
+df3$`Total number of benign/borderline tumors for patient` <- as.double(df3$`Total number of benign/borderline tumors for patient`)
+df3$`Tumor Size Over Time Recode (1988+)` <- as.double(df3$`Tumor Size Over Time Recode (1988+)`)
+```
+
+```{r}
+table(df3$`Marital status at diagnosis`)
+```
+```{r}
+table(df3$`Median household income inflation adj to 2023`)
+```
+
+We take the midpoints, like the mean of the range, and then 
+
+```{r}
+x <- as.character(df3$`Median household income inflation adj to 2023`)
+x[grepl("^Unknown", x)] <- NA
+
+nums <- regmatches(x, gregexpr("[0-9,]+", x))
+
+mid <- vapply(seq_along(nums), function(i) {
+  if (is.na(x[i])) return(NA_real_)
+  n <- as.numeric(gsub(",", "", nums[[i]]))
+  # mean between 2 values
+  if (length(n) == 2) return(mean(n))
+  # mid point between 0 and the value n and <n
+  if (grepl("^<", x[i])) return(n[1] / 2)
+  # just a bit more that the value when +n 
+  if (grepl("\\+$", x[i])) return(n[1] + 1)
+  
+  NA_real_
+}, numeric(1))
+
+df3$`Median household income inflation adj to 2023` <- as.integer(round(mid))
+
+```
+```{r}
+df4 <- df3[complete.cases(df3),]
+
+```
+
+```{r}
+df4
+```
+
+```{r}
+table(df4$`Rural-Urban Continuum Code`)
+
+x <- as.character(df4[["Rural-Urban Continuum Code"]])
+
+x[grepl("^Unknown", x)] <- NA
+
+levels5 <- c(
+  "Counties in metropolitan areas ge 1 million pop",
+  "Counties in metropolitan areas of 250,000 to 1 million pop",
+  "Counties in metropolitan areas of lt 250 thousand pop",
+  "Nonmetropolitan counties adjacent to a metropolitan area",
+  "Nonmetropolitan counties not adjacent to a metropolitan area"
+)
+
+a <- factor(x, levels = levels5, ordered = TRUE)
+
+# 1 = most metro ... 5 = most rural
+df4$`Rural-Urban Continuum Code` <- as.integer(a)
+
+
+```
+```{r}
+table(df4$`Rural-Urban Continuum Code`, useNA = "ifany")
+
+
+```
+
+
+```{r}
+df5 <- df4[complete.cases(df4),]
+
+```
+
+
+These ones are further used for Subtyping. We use them directly, instead of the coded groups in Breast Subtype.
+
+```{r}
+df5$`PR Status Recode Breast Cancer (1990+)` <- ifelse(df5$`PR Status Recode Breast Cancer (1990+)` == "Negative", 0, 1)
+df5$`PR Status Recode Breast Cancer (1990+)` <- as.integer(df5$`PR Status Recode Breast Cancer (1990+)`)
+
+df5$`ER Status Recode Breast Cancer (1990+)` <- ifelse(df5$`ER Status Recode Breast Cancer (1990+)` == "Negative", 0, 1)
+df5$`ER Status Recode Breast Cancer (1990+)` <- as.integer(df5$`ER Status Recode Breast Cancer (1990+)`)
+
+
+```
+
+
+We keep the CS versions as they have been updated. See:
+https://seer.cancer.gov/data-software/documentation/seerstat/nov2017/TextData.FileDescription.pdf
+https://staging.seer.cancer.gov/cs/schema/02.05.50/breast/?breadcrumbs=(~schema_list~)
+
+
+```{r}
+df5[names(df5) %in% c("Tumor Size Over Time Recode (1988+)", "CS tumor size (2004-2015)", "Regional nodes positive (1988+)", "CS lymph nodes (2004-2015)")]
+```
+
+Careful that > that 90 means unknown, no nodes examined and so on... 
+
+```{r}
+table(df5$`Regional nodes positive (1988+)`)
+```
+
+
+All these following variables are more or less captured previously by staging. They are also hard to handled, as they are mainly coded. 
+
+```{r}
+df5 <- df5[ , !names(df5) %in% c("CS tumor size (2004-2015)", "CS extension (2004-2015)", "CS lymph nodes (2004-2015)",
+                                 "CS mets at dx (2004-2015)", "CS Tumor Size/Ext Eval (2004-2015)", 
+                                 "CS Reg Node Eval (2004-2015)", "CS Mets Eval (2004-2015)", 
+                                 "Regional nodes positive (1988+)"), drop = FALSE]
+```
+
+
+
+```{r}
+table(df5$`RX Summ--Surg Prim Site (1998+)`)
+```
+
+```{r}
+df5$`RX Summ--Surg Prim Site (1998+)` <- ifelse(df5$`RX Summ--Surg Prim Site (1998+)` == 99, NA, 
+                                                df5$`RX Summ--Surg Prim Site (1998+)`)
+
+
+```
+
+```{r}
+df6 <- df5[complete.cases(df5),]
+
+# just surgery or not
+df6$`RX Summ--Surg Prim Site (1998+)` <- ifelse(df6$`RX Summ--Surg Prim Site (1998+)` == 0, 0, 
+                                                1)
+
+df6$`RX Summ--Surg Prim Site (1998+)` <- as.integer(df6$`RX Summ--Surg Prim Site (1998+)`)
+```
+
+```{r}
+df6
+```
+
+It does not help No/Unknown. We would only keep "RX Surgery" as a treatment variable;
+
+```{r}
+table(df6$`Chemotherapy recode (yes, no/unk)`)
+```
+
+
+```{r}
+table(df6$`Radiation recode`)
+```
+
+Final dataset:
+
+
+```{r}
+table(df6$`COD to site recode`)
+
+```
+
+
+
+```{r}
+df6$CR_Status <- ifelse (df6$`COD to site recode` == "Alive", 0, 
+                             ifelse(df6$`COD to site recode` == "Breast", 1, 2))
+df6$CR_Status <- as.integer(df6$CR_Status)
+```
+
+```{r}
+table(df6$CR_Status)
+```
+
+```{r}
+table(df6$CR_Status) / (nrow(df6)) * 100
+```
+
+```{r}
+df6 <- df6[ , !names(df6) %in% c("COD to site recode", "Chemotherapy recode (yes, no/unk)", "Radiation recode", "Race and origin (recommended by SEER)"), drop = FALSE]
+```
+
+
+```{r}
+df6
+```
+```{r}
+df6$`Rural-Urban Continuum Code` <- as.factor(df6$`Rural-Urban Continuum Code`)
+df6$`PR Status Recode Breast Cancer (1990+)` <- as.factor(df6$`PR Status Recode Breast Cancer (1990+)`)
+df6$`ER Status Recode Breast Cancer (1990+)` <- as.factor(df6$`ER Status Recode Breast Cancer (1990+)`)
+df6$`RX Summ--Surg Prim Site (1998+)` <- as.factor(df6$`RX Summ--Surg Prim Site (1998+)`)
+```
+
+
+```{r}
+df6 <- df6[ , !names(df6) %in% c("Total number of benign/borderline tumors for patient"), drop = FALSE]
+```
+```{r}
 # Create the table
-summary_table <- df2[, 2:ncol(df2)] %>% 
+summary_table <- df6[, 2:ncol(df6)] %>% 
 tbl_summary(
-  by = Cmprsk_Status,
+  by = CR_Status,
   statistic = list(all_continuous() ~ "{mean} ({sd})",
                    all_categorical() ~ "{n} ({p}%)"
 ))
@@ -647,10 +997,12 @@ summary_table
 ```
 
 
+
 ```{r}
-table(df2$Cmprsk_Status) / (nrow(df2)) * 100
+write.csv(df6, file = "../../../../../Volumes/Expansion/SEER_v5/seer_clean.csv", row.names = FALSE)
 ```
 
-### sksurv in python has load_bmt and load_cgvhd with low sample size but competing risks 
+
+
 
 
