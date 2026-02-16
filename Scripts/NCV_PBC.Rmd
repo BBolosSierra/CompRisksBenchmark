@@ -1,0 +1,532 @@
+---
+title: "NCV"
+output: html_document
+date: "2025-09-25"
+---
+
+
+```{r}
+library(Hmisc)
+library(prodlim)
+library(survival)
+library(purrr)
+library(tibble)
+library(data.table)
+library(ggplot2)
+library(pseudo)
+library(arrow)
+```
+
+```{r}
+source("../R/utils.R")
+source("../R/registry.R")
+source("../R/model_FGR.R")
+source("../R/model_FGRP.R")
+source("../R/model_RSF.R")
+source("../R/model_csCPH.R")
+source("../R/nested_cv.R")
+source("../R/metrics.R")
+```
+
+### PBC
+
+```{r}
+pbc <- read_csv("../Datasets/PBC_processed.csv")
+nrow(pbc)
+```
+
+```{r}
+nrow(pbc[complete.cases(pbc),])
+
+```
+
+
+```{r}
+pbc$time <- pbc$time / 30.417
+
+hist(pbc$time, breaks=100)
+```
+
+```{r}
+tmax = max(pbc$time)
+tmin = min(pbc$time)
+# generate sequence
+times <- seq(tmin, tmax, 15)
+# removing the last time to avoid issues when evaluating in particular folds
+times <- times[seq_len(length(times))[-length(times)]]
+
+length(times)
+```
+
+```{r}
+times
+```
+
+status at endpoint, 0/1/2 for censored, transplant, dead
+
+```{r}
+table(pbc$status) * 100 / nrow(pbc)
+```
+
+
+```{r}
+pbc
+```
+
+## missing value handling
+
+First we create the splits
+
+```{r}
+cols <- c("hepato", "spiders", "stage", "trt", "sex")
+for (nm in cols) pbc[[nm]] <- factor(pbc[[nm]])
+
+pbc$status <- as.integer(pbc$status)
+pbc
+```
+
+```{r}
+create_nested_splits(
+  df          = pbc,
+  time_col    = "time",
+  event_col   = "status",
+  id_col      = "id",
+  out_dir     = "../BenchResults/PBC_o3_i2",
+  outer_folds = 3,
+  inner_folds = 2,
+  seed        = 123,
+  times       = times
+)
+```
+
+
+
+
+```{r}
+library(mice)
+
+cache_dir <- build_imputation_cache(
+  out_dir = "../BenchResults/PBC_o3_i2",
+  impute_method = "mice",
+  seed = 123,
+  m = 3, 
+  #maxit = 10,
+  maxit = 20,
+  #drop_cols_after_impute = c(),
+  overwrite = TRUE
+)
+
+```
+
+FOR MICE IT IS EXTREAMLY IMPORTANT THAT WE HAVE FACTORS AS FACTORS (NO CHARACTERS), AND INTEGERS AND DOUBLES AS SUCH. 
+
+
+```{r}
+train1 <- as.data.frame(arrow::read_parquet("../BenchResults/PBC_o3_i2_imputed_mice/outer_1/train_imp_3.parquet"))
+test1  <- as.data.frame(arrow::read_parquet("../BenchResults/PBC_o3_i2_imputed_mice/outer_1/test_imp_3.parquet"))
+```
+```{r}
+test1
+```
+
+We can also do missing imputation univariate
+```{r}
+cache_dir <- build_imputation_cache(
+  out_dir = "../BenchResults/PBC_o3_i2",
+  impute_method = "median_mode",
+  seed = 123,
+  #m = 3, 
+  #maxit = 10,
+  #maxit = 20,
+  #drop_cols_after_impute = c(),
+  overwrite = TRUE
+)
+
+```
+
+
+
+
+### Run the benchmark on the imputed folder.
+
+Run the cause-specific COXPH
+
+```{r}
+mdl <- get_cr_model("csCPH")
+
+mdl$info()
+```
+
+```{r}
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/PBC_o3_i2_imputed_median_mode",
+  model_key = "csCPH",
+  grid      = NULL,
+  seed      = 123
+)
+```
+
+Run the Fine and grey model 
+
+```{r}
+mdl <- get_cr_model("FGR")
+
+mdl$info()
+```
+
+```{r}
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/PBC",
+  model_key = "FGR",
+  grid      = NULL,
+  seed      = 123
+)
+```
+
+
+Run penalized FGR
+
+```{r}
+mdl <- get_cr_model("FGRP")
+mdl$info()
+```
+```{r}
+
+lambda_seq <- exp(seq(log(1), log(1e-4), length.out = 30)) 
+
+grid_list <- list(
+  lambda_seq = lambda_seq,
+  penalty = "RIDGE"
+)
+
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/PBC",
+  model_key = "FGRP",
+  grid      = grid_list,
+  seed      = 123
+)
+```
+
+
+Run RSF
+
+```{r}
+mdl <- get_cr_model("RSF")
+mdl$info()
+```
+
+```{r}
+grid_list <- list(
+  ntree     = c(300, 600),
+  nodesize  = c(5, 15),
+  splitrule = "logrankCR"
+)
+```
+
+```{r}
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/PBC",
+  model_key = "RSF",
+  grid      = grid_list,
+  seed      = 123
+)
+```
+
+
+
+```{r}
+data_root <- "../BenchResults"
+dataset   <- "PBC"
+
+models <- list( "FGR", "RSF", "FGRP", "csCPH")
+outer_folds = 2
+
+res <- list()
+res_rmlt <- list()
+
+all_cifs <- list()
+all_test <- list()
+all_rmlt <- list()
+
+all_test_folds <- NULL
+
+for (model in models) {
+  fold_dir <- file.path(data_root, dataset, model)
+  
+  res[[model]] <- vector("list", outer_folds)
+  res_rmlt[[model]]  <- vector("list", outer_folds)
+  
+  for (v in seq_len(outer_folds)) {
+    cif_path <- file.path(fold_dir, sprintf("outer_%d", v),
+                          "cif.parquet")
+    test_path <- file.path(data_root, dataset, 
+                         sprintf("outer_%d", v), "test.parquet")
+    
+    df_cif <- read_parquet(cif_path)
+    df_test <- read_parquet(test_path)
+    # align row ids 
+    #df_test <- df_test %>% 
+      #arrange(match(row_id, unique(df_cif$row_id)))
+
+    # arrange the df 
+    times  <- sort(unique(df_cif$time))
+    causes <- sort(unique(df_cif$cause))
+    n  <- nrow(df_test)
+    K  <- length(causes)
+    Tm <- length(times)
+    
+    # cause of interest 
+    cause_idx = 1  
+    
+    if (!("row_id" %in% names(df_cif))) {
+      stopifnot(n * K * Tm == nrow(df_cif))
+      df_cif$row_id <- rep(df_test$row_id, each = Tm * K)
+    }
+    
+    # df_cif <- df_cif %>%
+    #   mutate(row_id = factor(row_id, levels=df_test$row_id, 
+    #                          ordered = TRUE), 
+    #          cause = factor(cause, levels = causes, 
+    #                         ordered = TRUE)) %>%
+    #   arrange(row_id, cause, time)
+    
+    # python models need rearrange of array
+    if (model == "DeSurv" || model == "DeepHit"){
+      # python
+      #out <- aperm(array(df_cif$cif,  dim = c(Tm, K, n)), c(3, 2, 1))
+      ord <- order(match(df_cif$row_id, df_test$row_id), 
+                 df_cif$time, df_cif$cause)
+    
+      df_cif <- df_cif[ord, , drop = FALSE]
+      stopifnot(length(df_cif$cif) == n * K * Tm)
+      out <- aperm(array(df_cif$cif, dim = c(K, Tm, n)), c(3, 1, 2))
+      
+      #browser()
+      set.seed(56)
+      ids <- sample(seq_len(n), size = min(50, n))
+      matplot(times, t(out[ids, cause_idx, ]), type = "l", lty = 1,
+              xlab = "Time", 
+              ylab = paste("CIF (cause", causes[cause_idx], ")"),
+              main = paste("Fold", v, "- Cause", causes[cause_idx],
+                           "- Model", model))
+    } else {
+      # R
+      out <- array(df_cif$cif, dim = c(n, K, Tm))
+      
+      set.seed(56)
+      ids <- sample(seq_len(n), size = min(50, n))
+      matplot(times, t(out[ids, cause_idx, ]), type = "l", lty = 1,
+              xlab = "Time", 
+              ylab = paste("CIF (cause", causes[cause_idx], ")"),
+              main = paste("Fold", v, "- Cause", causes[cause_idx],
+                           "- Model", model))
+      
+    }
+
+    ### evaluation of outer_folds at multiple time points
+    res[[model]][[v]] <- score_from_cifs(
+      out      = out,
+      test     = df_test, 
+      times    = times, 
+      causes   = causes, 
+      time_col = "time", 
+      status_col = "event", 
+      metrics = c("brier","auc", 
+                  "cidx_pec", "cidx_survM", 
+                  "calib_measures"),
+      summary = c("ibs"),
+      cens.method = "ipcw", 
+      cens.model = "km"
+    )
+    
+    all_cifs[[model]][[v]] <- out
+    all_test[[v]] <- df_test
+    
+    ### Computation of RMST
+    all_rmlt[[model]][[v]] <- compute_rmlt_from_cif(out, 
+                                      times, 
+                                      tau = max(times))
+    ## Evaluation of RMST of 
+    res_rmlt[[model]][[v]] <- score_from_rmlt(
+        rmlt      = all_rmlt[[model]][[v]],
+        test     = df_test,
+        times    = max(times),
+        causes   = causes,
+        time_col = "time",
+        status_col = "event",
+        metrics = c("cidx_pec"),
+        cens.method = "ipcw",
+        cens.model = "km"
+      )
+    #browser()
+    
+  }
+  #browser()
+  # concatenate folds cifs results, to get the full prediction test
+  all_cifs[[model]] <- abind::abind(all_cifs[[model]], 
+                                    along = 1)
+  
+  # we preselect horizon at 5 years:
+  horizon_idx <- c(5)
+  if (is.null(all_test_folds)) {
+    all_test_folds <- data.frame(do.call(rbind, all_test))
+    horizon <- times[horizon_idx]
+  }
+  
+  ## calibration across all outer folds at once, 
+  ## we could potentially do a calibration plot per fold, 
+  ## but might be better a global calibration plot
+  cause1 <- all_cifs[[model]][ , cause_idx, ]
+  
+  # plotFrame <- CalibrationPlot2(model_name = model,
+  #                              predictions = cause1[, horizon_idx],
+  #                              data = all_test_folds,
+  #                              time = all_test_folds$time,
+  #                              status = all_test_folds$event,
+  #                              tau = horizon,
+  #                              cause=1,
+  #                              cens.code=0,
+  #                              predictions.type = "CIF",
+  #                              method = "pseudovalues",
+  #                              #method = "subdistribution",
+  #                              bandwidth = NULL,
+  #                              quantiles=10,
+  #                              n.knots = 5,
+  #                              graph = TRUE)
+
+  plotFrame <- CalibrationPlot(model_name = model,
+                               predictions = cause1[, horizon_idx],
+                               data = all_test_folds,
+                               time = all_test_folds$time,
+                               status = all_test_folds$event,
+                               tau = horizon,
+                               cause=cause_idx,
+                               cens.code=0,
+                               loess_smoothing = TRUE,
+                               predictions.type = "CIF",
+                               #method = "subdistribution",
+                               bandwidth = NULL,
+                               graph = TRUE)
+
+  print(plotFrame$graphs)
+  
+  
+  col_name <- paste0(
+    "cif_cause", cause_idx, "_", model, "_t",
+    round(horizon, 1)
+  )
+  all_test_folds[[col_name]] <- as.numeric(cause1[, horizon_idx])
+}
+
+
+predictor_cols <- paste0(
+  "cif_cause", cause_idx, "_", models, "_t", round(horizon, 1)
+)
+
+plotUtility <- ClinicalUtility(
+  data      = all_test_folds,
+  outcome   = "event",
+  ttoutcome = "time",
+  predictors = predictor_cols,
+  timepoint = horizon,
+  cmprsk    = TRUE
+)
+
+print(plotUtility)
+```
+
+
+```{r}
+tab <- summarize_out_of_sample(res, num_causes = 2, times)
+
+agg <- aggregate_out_of_sample(tab, metrics = c("bs","ibs","auc","cidx_pec","cidx_survM","ICI","E50","E90","RSB", "Emax"))
+
+plot_out_of_sample(agg, metrics = c("bs", "ibs", "auc", "cidx_pec", "cidx_survM", "ICI", "E50", "E90", "Emax", "RSB"),
+                   cause = 1, plot_tau = TRUE)
+```
+```{r}
+a <- agg[["bs"]]
+a_long <- cbind(
+  a[c("model", "cause", "time")],
+  as.data.frame(a$x)
+)
+
+a_long[(a_long["time"] == 60.1 & a_long["cause"] == 1),]
+```
+
+
+```{r}
+b <- agg$ibs
+b_long <- cbind(
+  b[c("model", "cause", "time")],
+  as.data.frame(b$x)
+)
+
+b_long[(b_long["time"] == tail(times, 1) & b_long["cause"] == 1),]
+
+```
+```{r}
+times
+```
+```{r}
+tab <- summarize_out_of_sample(res_rmlt, num_causes = 2, times = max(times))
+
+agg <- aggregate_out_of_sample(tab, metrics = c("cidx_pec"))
+
+plot_out_of_sample(agg, metrics = c("cidx_pec"),
+                   cause = 1, plot_tau = TRUE)
+```
+
+
+```{r, echo=TRUE}
+a <- agg[["cidx_pec"]]
+a_long <- cbind(
+  a[c("model", "cause", "time")],
+  as.data.frame(a$x)
+)
+
+a_long[a_long["cause"] == 1,]
+```
+
+```{r}
+library(jsonlite)
+
+data_root <- "../BenchResults"
+dataset   <- "PBC"
+model     <- "DeepHit"
+
+for (i in seq_len(outer_folds)) {
+  
+  fold = paste0("outer_", i)
+  dir_1 <- file.path(data_root, dataset, model, fold)
+  
+  f <- file.path(dir_1, "selection.json")
+  txt <- readLines(f, warn = FALSE)
+  txt <- gsub("\\bNaN\\b", "null", txt)
+  j <- fromJSON(paste(txt, collapse = "\n"))
+  
+  cat("Best config in outer: ", i, "\n")
+  print(j$best_cfg)
+
+}
+
+```
+
+
+### save tables
+
+```{r}
+out_dir <- file.path(data_root, dataset, "AggregateMetrics")
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+# save IBS
+out_path <- file.path(out_dir, "agg_ibs.parquet")
+write_parquet(b_long, out_path)
+
+# save RMST cindex
+out_path <- file.path(out_dir, "agg_cidx_pec.parquet")
+write_parquet(a_long, out_path)
+```
+
+
+
