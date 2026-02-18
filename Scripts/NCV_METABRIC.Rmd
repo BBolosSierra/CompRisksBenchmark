@@ -35,6 +35,19 @@ mb <- read.csv("../Datasets/METABRIC.csv")
 
 hist(mb$OS_MONTHS, breaks=100)
 ```
+```{r}
+mb2 <- mb[mb$VITAL_STATUS %in% c(0,1,2), ]
+mb2$VITAL_STATUS <- factor(mb2$VITAL_STATUS,
+                     levels = c(0,1,2),
+                     labels = c("Censored", "Cause 1", "Cause 2"))
+
+ggplot(mb2, aes(x = OS_MONTHS)) +
+  geom_histogram(bins = 100) +
+  facet_wrap(~ VITAL_STATUS) +
+  labs(x = "Time (months)", y = "Count")
+
+
+```
 
 
 ```{r}
@@ -255,216 +268,101 @@ identical(desurv_1, rsf_1)
 identical(fgr_1, rsf_1)
 ```
 
-
 ```{r}
+
 data_root <- "../BenchResults"
 dataset   <- "METABRIC"
 
-models <- list("DeepHit", "FGR", "RSF", "DeSurv", "FGRP", "csCPH")
 outer_folds = 5
 
-res <- list()
-res_rmlt <- list()
+horizon = 60.1
 
-all_cifs <- list()
-all_test <- list()
-all_rmlt <- list()
+seed = 54
 
-all_test_folds <- NULL
-
-for (model in models) {
-  fold_dir <- file.path(data_root, dataset, model)
-  
-  res[[model]] <- vector("list", outer_folds)
-  res_rmlt[[model]]  <- vector("list", outer_folds)
-  
-  for (v in seq_len(outer_folds)) {
-    cif_path <- file.path(fold_dir, sprintf("outer_%d", v),
-                          "cif.parquet")
-    test_path <- file.path(data_root, dataset, 
-                         sprintf("outer_%d", v), "test.parquet")
-    
-    df_cif <- read_parquet(cif_path)
-    df_test <- read_parquet(test_path)
-    # align row ids 
-    #df_test <- df_test %>% 
-      #arrange(match(row_id, unique(df_cif$row_id)))
-
-    # arrange the df 
-    times  <- sort(unique(df_cif$time))
-    causes <- sort(unique(df_cif$cause))
-    n  <- nrow(df_test)
-    K  <- length(causes)
-    Tm <- length(times)
-    
-    # cause of interest 
-    cause_idx = 1  
-    
-    if (!("row_id" %in% names(df_cif))) {
-      stopifnot(n * K * Tm == nrow(df_cif))
-      df_cif$row_id <- rep(df_test$row_id, each = Tm * K)
-    }
-    
-    # df_cif <- df_cif %>%
-    #   mutate(row_id = factor(row_id, levels=df_test$row_id, 
-    #                          ordered = TRUE), 
-    #          cause = factor(cause, levels = causes, 
-    #                         ordered = TRUE)) %>%
-    #   arrange(row_id, cause, time)
-    
-    # python models need rearrange of array
-    if (model == "DeSurv" || model == "DeepHit"){
-      # python
-      #out <- aperm(array(df_cif$cif,  dim = c(Tm, K, n)), c(3, 2, 1))
-      ord <- order(match(df_cif$row_id, df_test$row_id), 
-                 df_cif$time, df_cif$cause)
-    
-      df_cif <- df_cif[ord, , drop = FALSE]
-      stopifnot(length(df_cif$cif) == n * K * Tm)
-      out <- aperm(array(df_cif$cif, dim = c(K, Tm, n)), c(3, 1, 2))
-      
-      #browser()
-      set.seed(56)
-      ids <- sample(seq_len(n), size = min(50, n))
-      matplot(times, t(out[ids, cause_idx, ]), type = "l", lty = 1,
-              xlab = "Time", 
-              ylab = paste("CIF (cause", causes[cause_idx], ")"),
-              main = paste("Fold", v, "- Cause", causes[cause_idx],
-                           "- Model", model))
-    } else {
-      # R
-      out <- array(df_cif$cif, dim = c(n, K, Tm))
-      
-      set.seed(56)
-      ids <- sample(seq_len(n), size = min(50, n))
-      matplot(times, t(out[ids, cause_idx, ]), type = "l", lty = 1,
-              xlab = "Time", 
-              ylab = paste("CIF (cause", causes[cause_idx], ")"),
-              main = paste("Fold", v, "- Cause", causes[cause_idx],
-                           "- Model", model))
-      
-    }
-
-    ### evaluation of outer_folds at multiple time points
-    res[[model]][[v]] <- score_from_cifs(
-      out      = out,
-      test     = df_test, 
-      times    = times, 
-      causes   = causes, 
-      time_col = "time", 
-      status_col = "event", 
-      metrics = c("brier","auc", 
-                  "cidx_pec", "cidx_survM", 
-                  "calib_measures"),
-      summary = c("ibs"),
-      cens.method = "ipcw", 
-      cens.model = "km"
-    )
-    
-    all_cifs[[model]][[v]] <- out
-    all_test[[v]] <- df_test
-    
-    ### Computation of RMST
-    all_rmlt[[model]][[v]] <- compute_rmlt_from_cif(out, 
-                                      times, 
-                                      tau = max(times))
-    ## Evaluation of RMST of 
-    res_rmlt[[model]][[v]] <- score_from_rmlt(
-        rmlt      = all_rmlt[[model]][[v]],
-        test     = df_test,
-        times    = max(times),
-        causes   = causes,
-        time_col = "time",
-        status_col = "event",
-        metrics = c("cidx_pec"),
-        cens.method = "ipcw",
-        cens.model = "km"
-      )
-    #browser()
-    
-  }
-  #browser()
-  # concatenate folds cifs results, to get the full prediction test
-  all_cifs[[model]] <- abind::abind(all_cifs[[model]], 
-                                    along = 1)
-  
-  # we preselect horizon at 5 years:
-  horizon_idx <- c(5)
-  if (is.null(all_test_folds)) {
-    all_test_folds <- data.frame(do.call(rbind, all_test))
-    horizon <- times[horizon_idx]
-  }
-  
-  ## calibration across all outer folds at once, 
-  ## we could potentially do a calibration plot per fold, 
-  ## but might be better a global calibration plot
-  cause1 <- all_cifs[[model]][ , cause_idx, ]
-  
-  # plotFrame <- CalibrationPlot2(model_name = model,
-  #                              predictions = cause1[, horizon_idx],
-  #                              data = all_test_folds,
-  #                              time = all_test_folds$time,
-  #                              status = all_test_folds$event,
-  #                              tau = horizon,
-  #                              cause=1,
-  #                              cens.code=0,
-  #                              predictions.type = "CIF",
-  #                              method = "pseudovalues",
-  #                              #method = "subdistribution",
-  #                              bandwidth = NULL,
-  #                              quantiles=10,
-  #                              n.knots = 5,
-  #                              graph = TRUE)
-
-  plotFrame <- CalibrationPlot(model_name = model,
-                               predictions = cause1[, horizon_idx],
-                               data = all_test_folds,
-                               time = all_test_folds$time,
-                               status = all_test_folds$event,
-                               tau = horizon,
-                               cause=cause_idx,
-                               cens.code=0,
-                               loess_smoothing = TRUE,
-                               predictions.type = "CIF",
-                               #method = "subdistribution",
-                               bandwidth = NULL,
-                               graph = TRUE)
-
-  print(plotFrame$graphs)
-  
-  
-  col_name <- paste0(
-    "cif_cause", cause_idx, "_", model, "_t",
-    round(horizon, 1)
-  )
-  all_test_folds[[col_name]] <- as.numeric(cause1[, horizon_idx])
-}
+results <- get_results(data_root = data_root, 
+                        dataset = dataset, 
+                        python_models = list("DeepHit", "DeSurv"), 
+                        r_models = list("FGR", "RSF", "FGRP", "csCPH"), 
+                        outer_folds = outer_folds, 
+                        horizon =  horizon,
+                        seed = seed,
+                        cause_of_interest = 1, 
+                        sample_curves = FALSE)
 
 
-predictor_cols <- paste0(
-  "cif_cause", cause_idx, "_", models, "_t", round(horizon, 1)
-)
+
 
 plotUtility <- ClinicalUtility(
-  data      = all_test_folds,
+  data      = results$all_test_folds,
   outcome   = "event",
   ttoutcome = "time",
-  predictors = predictor_cols,
+  predictors = results$predictor_cols,
   timepoint = horizon,
   cmprsk    = TRUE
 )
 
 print(plotUtility)
+
+#models = c("DeepHit", "DeSurv", "FGR", "RSF", "FGRP", "csCPH")
 ```
 
+Not to confuse this with an aggregated CI. So, we generate the calibration plot at a specific time point for a specific cause for a whole range of 
 
 ```{r}
+print(results$oes)
+
+oes <- results$oes  
+
+oe_df <- do.call(rbind, lapply(names(oes), function(nm) {
+  x <- oes[[nm]]
+
+  data.frame(
+    key   = nm,
+    cause = as.integer(sub(".*cause([0-9]+).*", "\\1", nm)),
+    time  = as.numeric(sub(".*_t([0-9.]+)$", "\\1", nm)),
+    model = sub("^cif_cause[0-9]+_(.*)_t[0-9.]+$", "\\1", nm),
+    OE    = as.numeric(x["OE"]),
+    lower = as.numeric(x["lower"]),
+    upper = as.numeric(x["upper"]),
+    row.names = NULL
+  )
+}))
+
+# example: cause 1 at t=60.1
+df <- subset(oe_df, cause == 1 & abs(time - 60.1) < 1e-8)
+
+ggplot(df, aes(x = reorder(model, OE), y = OE)) +
+  geom_hline(yintercept = 1, linetype = 2, color = "grey50") +
+  geom_errorbar(aes(ymin = lower, ymax = upper), width = 0.15, linewidth = 0.5) +
+  geom_point(size = 2) +
+  coord_flip() +
+  theme_minimal(base_size = 11) +
+  labs(x = NULL, y = "O/E (95% CI)")
+
+
+```
+
+```{r}
+res <- results$res
 tab <- summarize_out_of_sample(res, num_causes = 2, times)
 
-agg <- aggregate_out_of_sample(tab, metrics = c("bs","ibs","auc","cidx_pec","cidx_survM","ICI","E50","E90","RSB", "Emax"))
+agg <- aggregate_out_of_sample(tab, metrics = c("bs","ibs","auc","cidx_pec","cidx_survM",
+                                                "ICI","E50","E90","RSB", "Emax"))
 
 plot_out_of_sample(agg, metrics = c("bs", "ibs", "auc", "cidx_pec", "cidx_survM", "ICI", "E50", "E90", "Emax", "RSB"),
                    cause = 1, plot_tau = TRUE)
+
+
+model_cols <- list(
+  csCPH   = "#F8766D",
+  DeepHit = "#B79F00",
+  DeSurv  = "#00BA38",
+  FGR     = "#00BFC4",
+  FGRP    = "#619CFF",
+  RSF     = "#F564E3"
+)
+
+
 ```
 ```{r}
 a <- agg[["bs"]]
@@ -490,6 +388,13 @@ b_long[(b_long["time"] == tail(times, 1) & b_long["cause"] == 1),]
 ```{r}
 times
 ```
+
+
+```{r}
+
+```
+
+
 ```{r}
 tab <- summarize_out_of_sample(res_rmlt, num_causes = 2, times = max(times))
 

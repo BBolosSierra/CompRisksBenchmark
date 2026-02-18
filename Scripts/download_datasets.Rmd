@@ -252,7 +252,19 @@ summary_table
 ```
 
 ```{r}
-pbc <- pbc[, !(names(pbc) %in% c("ascites"))]
+pbc
+```
+
+
+```{r}
+pbc %>%
+  summarise(across(where(is.numeric), ~ var(.x, na.rm = TRUE)))
+
+```
+
+
+
+```{r}
 write_csv(pbc, "../Datasets/PBC_processed.csv")
 ```
 
@@ -262,6 +274,18 @@ table(pbc$status) / nrow(pbc) * 100
 
 
 ### 4) Synthetic data generation 
+
+```{r}
+syn_dh <- read_csv("~/WORK/Benchmark/Datasets/synthetic_deephit_comprisk.csv")
+```
+```{r}
+syn_dh
+```
+```{r}
+syn_dh <- syn_dh[, !(names(syn_dh) %in% c("true_time", "true_label"))]
+```
+
+
 
 #### 4.1) Inspired by the DeepHit paper
 

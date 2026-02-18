@@ -213,13 +213,18 @@ class DeepHitRegister(ModelRegister):
         Ntr = xs_tr.shape[0]
         bs = int(cfg["batch_size"])
         
-        '''bs = min(bs, Ntr)
+        Ntr = xs_tr.shape[0]
+        bs = int(cfg["batch_size"])
+
+        bs = min(bs, Ntr)
         if bs < 2:
-            bs = 2  # if Ntr==1, your fold is broken anyway
-        if Ntr % bs == 1:
-            bs = bs - 1
+            batch_norm = False
+            bs = 1
+        elif Ntr % bs == 1:
+            bs -= 1  # avoid a final batch of size 1
             if bs < 2:
-                bs = 2'''
+                batch_norm = False
+                bs = 1
 
         # need a vanilla to give to deephit
         mlp = tt.practical.MLPVanilla(
@@ -370,6 +375,7 @@ def _fit_inner2(registered_model: ModelRegister,
     cfg = dict(cfg)
     cfg["max_epochs"] = max_epochs
     cfg["patience"] = patience
+
     cif_va = registered_model.fit_predict_cif(x_tr, t_tr, e_tr, x_va, t_va, e_va, 
                                               times_abs, causes, cfg, seed)
     # rearrange from (N, T, K) to (N, K, T) for r
@@ -489,9 +495,9 @@ def run_fold2(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root
             #    x_tr[va_idx], t_tr[va_idx], e_tr[va_idx],
             #    cfg, times_abs = times_abs, causes=causes, max_epochs=max_epochs, patience=patience
             #)
-            # Inner cv when there are imputed datasets
+            # Inner cv when there are imputed datasets due to missingness...
             if tr1.exists() and va1.exists():
-                inner_pairs = utils._split_pairs(idir, "train", "val")  # (train,val)
+                inner_pairs = utils._split_pairs(idir, "train", "val") 
                 ibs_ks = []
                 for kk, (trp, vap) in enumerate(inner_pairs, start=1):
                     s_k = s + 10_000 * kk
@@ -694,11 +700,11 @@ def run_fold2(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data_dir", type=str, default="../BenchResults/HD")
+    ap.add_argument("--data_dir", type=str, default="../BenchResults/SYN_DEEPHIT")
     ap.add_argument("--out_root", type=str, default="../BenchResults/")
     ap.add_argument("--outer_folds", type=int, default=None, help="override; else read from manifest.json")
-    ap.add_argument("--model", type=str, default="DeSurv")
-    ap.add_argument("--dataset", type=str, default="HD")
+    ap.add_argument("--model", type=str, default="DeepHit")
+    ap.add_argument("--dataset", type=str, default="SYN_DEEPHIT")
     ap.add_argument("--cause_of_interest", type=int, default=1)
     ap.add_argument("--seed", type=int, default=123)
     ap.add_argument("--max_epochs", type=int, default=300)
@@ -717,22 +723,23 @@ def main():
     man, times = utils.load_manifest_times(data_dir)
     V = args.outer_folds or int(man["outer_folds"])
 
-    HP_GRID_DEEPHIT = hyperparam_dics.HP_GRID_DEEPHIT
-    HP_GRID_MEDIUM_DESURV = hyperparam_dics.HP_GRID_MEDIUM_DESURV
+    # Default hyperparamter grid used for all different datasets
+    HP_GRID_DEFAULT_DEEPHIT = hyperparam_dics.HP_GRID_DEFAULT_DEEPHIT
+    HP_GRID_DEFAULT_DESURV = hyperparam_dics.HP_GRID_DEFAULT_DESURV
+    # Grid used for my own little dataset (not inlcuded in this benchmark)
     HP_GRID_GRI_DESURV = hyperparam_dics.HP_GRID_GRI_DESURV
-    HP_GRID_METABRIC_DEEPHIT = hyperparam_dics.HP_GRID_METABRIC_DEEPHIT
+    HP_GRID_GRI_DEEPHIT = hyperparam_dics.HP_GRID_GRI_DEEPHIT
 
-    if args.dataset == "METABRIC" and args.model == "DeepHit":
-        HP_GRID = HP_GRID_DEEPHIT
-    elif args.dataset == "METABRIC" and args.model == "DeSurv":
-        HP_GRID = HP_GRID_MEDIUM_DESURV
+    datasets = {"METABRIC", "HD", "FRAMINGHAM", "SYN_DEEPHIT"}
+    if args.dataset in datasets and args.model == "DeepHit":
+        HP_GRID = HP_GRID_DEFAULT_DEEPHIT
+    elif args.dataset in datasets and args.model == "DeSurv":
+        HP_GRID = HP_GRID_DEFAULT_DESURV
     elif "GRI" in args.dataset and args.model == "DeSurv":
         HP_GRID = HP_GRID_GRI_DESURV
     elif "GRI" in args.dataset and args.model == "DeepHit":
         #HP_GRID = HP_GRID_GRI_DEEPHIT
-        HP_GRID = HP_GRID_METABRIC_DEEPHIT
-    elif args.dataset == "HD" and args.model == "DeSurv":
-        HP_GRID = HP_GRID_MEDIUM_DESURV
+        HP_GRID = HP_GRID_GRI_DEEPHIT
     else: 
         print("Hyperparameter grid not given.")
         raise 

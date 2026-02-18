@@ -1111,6 +1111,7 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
   outer_folds <- as.integer(man$outer_folds)
   inner_folds <- as.integer(man$inner_folds)
   feature_cols <- setdiff(man$features, "row_id")
+
   if (!is.null(drop_cols_after_impute)) {
     feature_cols <- setdiff(feature_cols, drop_cols_after_impute)
   }

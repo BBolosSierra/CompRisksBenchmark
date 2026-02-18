@@ -22,6 +22,7 @@ register_cr_model(
     f_full <- stats::reformulate(covars, response = NULL)
     f_full <- update(f_full, prodlim::Hist(time, event) ~ .)
     
+    # we fit all causes separately, CSC is not a joined mo
     fits <- lapply(causes, function(k) {
       riskRegression::CSC(
         formula = f_full,
@@ -29,7 +30,7 @@ register_cr_model(
         cause   = k
       )
     })
-    
+
     structure(
       list(causes = causes, fits = fits),
       class = c("cr_model_csCPH", "cr_model")
@@ -48,12 +49,15 @@ register_cr_model(
     
     for (j in seq_len(K)) {
       k  <- fit_obj$causes[j]
+      #browser()
       pj <- riskRegression::predictRisk(
         fit_obj$fits[[j]],
         newdata = x_new,
         times   = times,
-        cause   = k
+        cause   = k, 
+        product.limit = FALSE
       )
+
       out[, j, ] <- as.matrix(pj)
     }
     

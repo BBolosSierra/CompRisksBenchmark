@@ -384,7 +384,7 @@ impute_mice <- function(train, test, feature_cols, m, maxit, seed,
   # return all complete for test and train
   train_x_imp <- complete(imp_train, action = "all") 
   test_x_imp  <- complete(imp_test,  action = "all") 
-
+  #browser()
   ## add time and event back
   keep_cols <- setdiff(names(train), feature_cols)
   
@@ -458,7 +458,7 @@ pool_cifs_mean <- function(cif_list) {
 
 # as model.matrix would do, expanding factors, and building a numeric matrix
 remake_X <- function(train_df, new_df, feature_cols) {
-  
+
   tr <- train_df[, feature_cols, drop = FALSE]
   nw <- new_df[,  feature_cols, drop = FALSE]
   
@@ -972,4 +972,233 @@ compute_rmlt_from_cif <- function(out,
   
   colnames(res) <- paste0("cause_", seq_len(K))
   res
+}
+
+
+
+get_results <- function(data_root, 
+                        dataset, 
+                        dataset_prior_imputation = NULL,
+                        python_models, 
+                        r_models, 
+                        outer_folds, 
+                        horizon,
+                        seed,
+                        cause_of_interest, 
+                        sample_curves){
+  
+  res <- list()
+  res_rmlt <- list()
+  
+  all_cifs <- list()
+  all_test <- list()
+  all_rmlt <- list()
+  
+  oes <- list()
+  
+  all_test_folds <- NULL
+  
+  is_imputed <- grepl("imputed", dataset, fixed = TRUE)
+  if (is_imputed && is.null(dataset_prior_imputation)) {
+    stop("dataset_prior_imputation must be a non-empty string.", call. = FALSE)
+  }
+  
+  models <- c(python_models, r_models)
+  
+  for (model in models) {
+    fold_dir <- file.path(data_root, dataset, model)
+    
+    res[[model]] <- vector("list", outer_folds)
+    res_rmlt[[model]]  <- vector("list", outer_folds)
+    
+    for (v in seq_len(outer_folds)) {
+      cif_path <- file.path(fold_dir, sprintf("outer_%d", v),
+                            "cif.parquet")
+      if (!is.null(dataset_prior_imputation)){
+        test_path <- file.path(data_root, dataset_prior_imputation, 
+                               sprintf("outer_%d", v), "test.parquet")
+      } else {
+        test_path <- file.path(data_root, dataset, 
+                               sprintf("outer_%d", v), "test.parquet")
+      }
+
+      df_cif <- read_parquet(cif_path)
+      df_test <- read_parquet(test_path)
+      
+      times  <- sort(unique(df_cif$time))
+      causes <- sort(unique(df_cif$cause))
+      n  <- nrow(df_test)
+      K  <- length(causes)
+      Tm <- length(times)
+      
+      # cause of interest 
+      cause_idx = cause_of_interest
+      
+      if (!("row_id" %in% names(df_cif))) {
+        stopifnot(n * K * Tm == nrow(df_cif))
+        df_cif$row_id <- rep(df_test$row_id, each = Tm * K)
+      }
+      
+      if (model %in% python_models) {
+        ord <- order(match(df_cif$row_id, df_test$row_id), 
+                     df_cif$time, df_cif$cause)
+        
+        df_cif <- df_cif[ord, , drop = FALSE]
+        stopifnot(length(df_cif$cif) == n * K * Tm)
+        out <- aperm(array(df_cif$cif, dim = c(K, Tm, n)), c(3, 1, 2))
+        
+        #browser()
+        if (sample_curves){
+          set.seed(seed)
+          ids <- sample.int(n, min(20, n))
+          mat <- out[ids, cause_idx, ] 
+          
+          p <- ggplot(
+            data.frame(
+              time = rep(times, each = length(ids)),
+              id   = rep(ids, times = length(times)),
+              cif  = as.vector(mat)
+            ),
+            aes(time, cif, group = id)
+          ) +
+            geom_line(color = "steelblue", alpha = 0.35, linewidth = 0.4) +
+            coord_cartesian(ylim = c(0, 1)) +
+            labs(
+              x = "Time",
+              y = paste0("CIF (cause ", causes[cause_idx], ")"),
+              title = paste("Fold", v, "- Cause", causes[cause_idx], "- Model", model)
+            ) +
+            theme_minimal(base_size = 11)
+          print(p)
+        }
+      } else if (model %in% r_models) {
+        out <- array(df_cif$cif, dim = c(n, K, Tm))
+        
+        if (sample_curves){
+          set.seed(seed)
+          ids <- sample.int(n, min(20, n))
+          mat <- out[ids, cause_idx, ]
+          
+          p <- ggplot(
+            data.frame(
+              time = rep(times, each = length(ids)),
+              id   = rep(ids, times = length(times)),
+              cif  = as.vector(mat)
+            ),
+            aes(time, cif, group = id)
+          ) +
+            geom_line(color = "steelblue", alpha = 0.35, linewidth = 0.4) +
+            coord_cartesian(ylim = c(0, 1)) +
+            labs(
+              x = "Time",
+              y = paste0("CIF (cause ", causes[cause_idx], ")"),
+              title = paste("Fold", v, "- Cause", causes[cause_idx], "- Model", model)
+            ) +
+            theme_minimal(base_size = 11)
+          
+          print(p)
+        }
+      } else {
+        stop("Model not in lists")
+      }
+      
+      ### evaluation of outer_folds at multiple time points
+      res[[model]][[v]] <- score_from_cifs(
+        out      = out,
+        test     = df_test, 
+        times    = times, 
+        causes   = causes, 
+        time_col = "time", 
+        status_col = "event", 
+        metrics = c("brier","auc", 
+                    #"cidx_pec", "cidx_survM", 
+                    "calib_measures"),
+        summary = c("ibs"),
+        cens.method = "ipcw", 
+        cens.model = "km"
+      )
+      
+      all_cifs[[model]][[v]] <- out
+      all_test[[v]] <- df_test
+      
+      ### Computation of RMST
+      all_rmlt[[model]][[v]] <- compute_rmlt_from_cif(out, 
+                                                      times, 
+                                                      tau = max(times))
+      ## Evaluation of RMST of 
+      res_rmlt[[model]][[v]] <- score_from_rmlt(
+        rmlt      = all_rmlt[[model]][[v]],
+        test     = df_test,
+        times    = max(times),
+        causes   = causes,
+        time_col = "time",
+        status_col = "event",
+        metrics = c("cidx_pec"),
+        cens.method = "ipcw",
+        cens.model = "km"
+      )
+      
+    }
+    #browser()
+    # concatenate folds cifs results, to get the full prediction test
+    all_cifs[[model]] <- abind::abind(all_cifs[[model]], 
+                                      along = 1)
+    if (is.null(all_test_folds)) {
+      all_test_folds <- data.frame(do.call(rbind, all_test))}
+    
+    ## calibration across all outer folds at once, 
+    ## we could potentially do a calibration plot per fold, 
+    ## but might be better a global calibration plot
+    cause1 <- all_cifs[[model]][ , cause_idx, ]
+    horizon_idx <- which.min(abs(times - horizon))
+    horizon <- times[horizon_idx] 
+    #horizon_idx <- match(horizon, times)
+
+    plotFrame <- CalibrationPlot(model_name = model,
+                                 predictions = cause1[, horizon_idx],
+                                 data = all_test_folds,
+                                 time = all_test_folds$time,
+                                 status = all_test_folds$event,
+                                 tau = horizon,
+                                 cause=cause_idx,
+                                 cens.code=0,
+                                 loess_smoothing = TRUE,
+                                 predictions.type = "CIF",
+                                 #method = "subdistribution",
+                                 bandwidth = NULL,
+                                 graph = TRUE)
+    
+    OE_summary <- plotFrame$OE_summary
+    
+    # OE_summary <- OEComputation(data = all_test_folds,
+    #                             pred_mat = cause1[, horizon_idx],
+    #                             time = all_test_folds$time,
+    #                             status = all_test_folds$event,
+    #                             times = times,
+    #                             tau = horizon)
+    
+    print(plotFrame$graphs)
+    
+    col_name <- paste0(
+      "cif_cause", cause_idx, "_", model, "_t",
+      round(horizon, 1)
+    )
+    all_test_folds[[col_name]] <- as.numeric(cause1[, horizon_idx])
+
+    oes[[col_name]] <- OE_summary
+    
+  }
+  
+  
+  predictor_cols <- paste0(
+    "cif_cause", cause_idx, "_", models, "_t", round(horizon, 1)
+  )
+  
+  list(all_test_folds = all_test_folds, 
+       predictor_cols = predictor_cols, 
+       all_cifs = all_cifs, 
+       all_rmlt = all_rmlt, 
+       res = res, 
+       res_rmlt = res_rmlt, 
+       oes = oes)
 }

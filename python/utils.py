@@ -39,8 +39,6 @@ callbacks.consolewrite_warnerror = lambda x: None
 callbacks.consolewrite_print = sys.stdout.write
 callbacks.consolewrite_warnerror = sys.stderr.write
 
-
-
 def _scale_mixed(X_tr, X_te):
     # binary columns: values only {0,1}
     bin_mask = np.all((X_tr == 0) | (X_tr == 1), axis=0)
@@ -117,7 +115,7 @@ def _to_tensor(x, dtype):
 
 def _make_loaders(x_tr, t_tr, e_tr, x_va=None, t_va=None, e_va=None, batch_size=128, shuffle_train=True):
     ds_tr = TensorDataset(_to_tensor(x_tr, torch.float32), _to_tensor(t_tr, torch.float32), _to_tensor(e_tr, torch.long))
-    tr_loader = DataLoader(ds_tr, batch_size=batch_size, shuffle=shuffle_train, pin_memory=(DEVICE.type=="cuda"))
+    tr_loader = DataLoader(ds_tr, batch_size=batch_size, shuffle=shuffle_train, pin_memory=(DEVICE.type=="cuda"), drop_last=True)
     if x_va is None:
         return tr_loader, None
     ds_va = TensorDataset(_to_tensor(x_va, torch.float32), _to_tensor(t_va, torch.float32), _to_tensor(e_va, torch.long))
@@ -657,10 +655,12 @@ def plot_out_of_sample(agg, metric="cidx", cause=None):
     models = df["model"].unique()
 
     color_map = {
-        "DeSurv":"#F8766D",
-        "FGR":"#00BA38",
-        "RSF":"#619CFF"
-    }
+            "csCPH":   "#F8766D",
+            "DeepHit": "#B79F00",
+            "DeSurv":  "#00BA38",
+            "FGR":     "#00BFC4",
+            "FGRP":    "#619CFF",
+            "RSF":     "#F564E3"}
 
     use_time = ("time" in df.columns) and df["time"].notna().any()
 

@@ -36,6 +36,21 @@ fc <- read.csv("../Datasets/Framingham_processed.csv")
 fc
 ```
 
+```{r}
+fc2 <- fc[fc$CR_status %in% c(0,1,2), ]
+fc2$CR_status <- factor(fc2$CR_status,
+                     levels = c(0,1,2),
+                     labels = c("Censored", "Cause 1", "Cause 2"))
+
+ggplot(fc2, aes(x = CR_time)) +
+  geom_histogram(bins = 100) +
+  facet_wrap(~ CR_status) +
+  labs(x = "Time (months)", y = "Count")
+
+```
+```{r}
+
+```
 
 ```{r}
 hist(fc$CR_time, breaks=100)

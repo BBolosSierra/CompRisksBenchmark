@@ -1,7 +1,7 @@
 '''
 DeSurv code as per 14th January 2026
 
-added dropout for my specific dataset, but it is turned off not used in the benchmark complete datasets. 
+added dropout and weight decay
 '''
 # From DeSurv
 import numpy as np
@@ -28,11 +28,11 @@ class FCNet(nn.Module):
         self.mapping = nn.Sequential(
             nn.Linear(input_dim, hidden_dim),
             nonlinearity(),
-            nn.Dropout(dropout), ## added for my specific real data (turned off in benchmarck)
+            nn.Dropout(dropout), 
 
             nn.Linear(hidden_dim, hidden_dim),
             nonlinearity(),
-            nn.Dropout(dropout), ## added for my specific real data (turned off in benchmarck)
+            nn.Dropout(dropout), 
 
             nn.Linear(hidden_dim, output_dim),
             output_act()
@@ -198,16 +198,16 @@ class ODESurvMultiple(nn.Module):
 
         self.K = num_risks
 
-        self.odenet = CondODENet(cov_dim, hidden_dim, num_risks, nonlinearity, dropout,  ## added dropout for my specific real data (turned off in benchmark)
+        self.odenet = CondODENet(cov_dim, hidden_dim, num_risks, nonlinearity, dropout,  ## added dropout for my specific real data 
                                  device, n) 
         self.odenet = self.odenet.to(self.odenet.device)
 
-        self.pinet = FCNet(cov_dim, hidden_dim, self.K, dropout=dropout,  ## added dropout for my specific real data (turned off in benchmark)
+        self.pinet = FCNet(cov_dim, hidden_dim, self.K, dropout=dropout,  ## added dropout for my specific real data 
                            device=device, output_act=nn.Softmax)
         self.pinet = self.pinet.to(self.pinet.device)
 
         self.lr = lr
-        self.optimizer = torch.optim.Adam(self.parameters(), lr=lr, weight_decay=weight_decay)   ## added weight_decay for my specific real data (turned off in benchmark)
+        self.optimizer = torch.optim.Adam(self.parameters(), lr=lr, weight_decay=weight_decay)   ## added weight_decay for my specific real data 
 
     def get_pi(self, x):
         return self.pinet(x)
@@ -273,7 +273,7 @@ class ODESurvMultiple(nn.Module):
                 train_loss += loss.item()
 
             if epoch % logging_freq == 0:
-                print(f"\tEpoch: {epoch:2}. Total loss: {train_loss:11.2f}")
+                #print(f"\tEpoch: {epoch:2}. Total loss: {train_loss:11.2f}")
                 if data_loader_val is not None:
                     val_loss = 0
                     for batch_idx, (x, t, k) in enumerate(data_loader_val):
@@ -298,9 +298,9 @@ class ODESurvMultiple(nn.Module):
                         self.load_state_dict(state_dict)
                         return
 
-                    print(f"\tEpoch: {epoch:2}. Total val loss: {val_loss:11.2f}")
+                    #print(f"\tEpoch: {epoch:2}. Total val loss: {val_loss:11.2f}")
         if data_loader_val is not None:
-            print("loading low_")
+            #print("loading low_")
             state_dict = torch.load("low_")
             self.load_state_dict(state_dict)
             return

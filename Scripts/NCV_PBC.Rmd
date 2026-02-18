@@ -78,12 +78,13 @@ pbc
 First we create the splits
 
 ```{r}
-cols <- c("hepato", "spiders", "stage", "trt", "sex")
+cols <- c("hepato", "spiders", "stage", "trt", "sex", "ascites")
 for (nm in cols) pbc[[nm]] <- factor(pbc[[nm]])
 
 pbc$status <- as.integer(pbc$status)
 pbc
 ```
+
 
 ```{r}
 create_nested_splits(
@@ -99,6 +100,9 @@ create_nested_splits(
 )
 ```
 
+```{r}
+pbc
+```
 
 
 
@@ -112,7 +116,7 @@ cache_dir <- build_imputation_cache(
   m = 3, 
   #maxit = 10,
   maxit = 20,
-  #drop_cols_after_impute = c(),
+  drop_cols_after_impute = c("stage", "ascites", "hepato", "spiders", "tr"),
   overwrite = TRUE
 )
 
@@ -138,10 +142,13 @@ cache_dir <- build_imputation_cache(
   #m = 3, 
   #maxit = 10,
   #maxit = 20,
-  #drop_cols_after_impute = c(),
+  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders", "tr"),
   overwrite = TRUE
 )
 
+```
+```{r}
+table(pbc$status, useNA = "ifany")
 ```
 
 
@@ -162,7 +169,8 @@ nested_cv_from_bench(
   out_dir   = "../BenchResults/PBC_o3_i2_imputed_median_mode",
   model_key = "csCPH",
   grid      = NULL,
-  seed      = 123
+  seed      = 123, 
+  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders", "tr")
 )
 ```
 
@@ -176,10 +184,11 @@ mdl$info()
 
 ```{r}
 nested_cv_from_bench(
-  out_dir   = "../BenchResults/PBC",
+  out_dir   = "../BenchResults/PBC_o3_i2_imputed_median_mode",
   model_key = "FGR",
   grid      = NULL,
-  seed      = 123
+  seed      = 123,
+  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders", "tr")
 )
 ```
 
@@ -200,10 +209,12 @@ grid_list <- list(
 )
 
 nested_cv_from_bench(
-  out_dir   = "../BenchResults/PBC",
+  out_dir   = "../BenchResults/PBC_o3_i2_imputed_median_mode",
   model_key = "FGRP",
   grid      = grid_list,
-  seed      = 123
+  seed      = 123,
+  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders", "tr")
+
 )
 ```
 
@@ -225,14 +236,51 @@ grid_list <- list(
 
 ```{r}
 nested_cv_from_bench(
-  out_dir   = "../BenchResults/PBC",
+  out_dir   = "../BenchResults/PBC_o3_i2_imputed_median_mode",
   model_key = "RSF",
   grid      = grid_list,
-  seed      = 123
+  seed      = 123, 
+  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders", "tr")
 )
 ```
 
+```{r}
 
+data_root <- "../BenchResults"
+dataset   <- "PBC_o3_i2_imputed_median_mode"
+dataset_prior_imputation <- "PBC_o3_i2"
+outer_folds = 3
+horizon = 61.34793
+
+seed = 54
+
+
+results <- get_results(data_root = data_root, 
+                        dataset = dataset, 
+                        dataset_prior_imputation = dataset_prior_imputation,
+                        python_models = list(), 
+                        r_models = list("FGR", "RSF", "FGRP", "csCPH"), 
+                        outer_folds = outer_folds, 
+                        horizon =  horizon,
+                        seed = seed,
+                        cause_of_interest = 1, 
+                        sample_curves = TRUE)
+
+
+
+plotUtility <- ClinicalUtility(
+  data      = results$all_test_folds,
+  outcome   = "event",
+  ttoutcome = "time",
+  predictors = results$predictor_cols,
+  timepoint = horizon,
+  cmprsk    = TRUE
+)
+
+print(plotUtility)
+
+models = c("DeepHit", "DeSurv", "FGR", "RSF", "FGRP", "csCPH")
+```
 
 ```{r}
 data_root <- "../BenchResults"
