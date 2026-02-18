@@ -1,0 +1,332 @@
+---
+title: "NCV"
+output: html_document
+date: "2025-09-25"
+---
+
+
+```{r}
+library(Hmisc)
+library(prodlim)
+library(survival)
+library(purrr)
+library(tibble)
+library(data.table)
+library(ggplot2)
+library(pseudo)
+library(arrow)
+```
+
+```{r}
+source("../R/utils.R")
+source("../R/registry.R")
+source("../R/model_FGR.R")
+source("../R/model_FGRP.R")
+source("../R/model_RSF.R")
+source("../R/model_csCPH.R")
+source("../R/nested_cv.R")
+source("../R/metrics.R")
+```
+
+### SYN_DEEPHIT
+
+```{r}
+syn_dh <- read.csv("~/WORK/Benchmark/Datasets/synthetic_deephit_comprisk.csv")
+syn_dh <- syn_dh[, !(names(syn_dh) %in% c("true_time", "true_label"))]
+
+```
+```{r}
+syn_dh
+```
+
+
+```{r}
+hist(syn_dh$time, breaks=100)
+```
+```{r}
+syn_dh2 <- syn_dh[syn_dh$label %in% c(0,1,2), ]
+syn_dh$label <- factor(syn_dh$label,
+                     levels = c(0,1,2),
+                     labels = c("Censored", "Cause 1", "Cause 2"))
+
+ggplot(syn_dh, aes(x = time)) +
+  geom_histogram(bins = 100) +
+  facet_wrap(~ label) +
+  labs(x = "Time (months)", y = "Count")
+
+
+```
+
+
+```{r}
+tmax = max(syn_dh$time)
+tmin = min(syn_dh$time)
+# generate sequence
+times <- seq(tmin, tmax, 15)
+# removing the last time to avoid issues when evaluating in particular folds
+times <- times[seq_len(length(times))[-length(times)]]
+
+length(times)
+```
+
+```{r}
+times
+```
+
+
+
+```{r}
+table(syn_dh$label) * 100 / nrow(syn_dh)
+```
+
+
+
+
+Create splitsS
+
+```{r}
+create_nested_splits(
+  df          = syn_dh,
+  time_col    = "time",
+  event_col   = "label",
+  id_col      = NULL,
+  out_dir     = "../BenchResults/SYN_DEEPHIT",
+  outer_folds = 5,
+  inner_folds = 3,
+  seed        = 123,
+  times       = times
+)
+```
+
+```{r}
+train1 <- as.data.frame(arrow::read_parquet("../BenchResults/SYN_DEEPHIT/outer_1/train.parquet"))
+test1  <- as.data.frame(arrow::read_parquet("../BenchResults/SYN_DEEPHIT/outer_1/test.parquet"))
+```
+
+
+Run the cause-specific COXPH
+
+```{r}
+mdl <- get_cr_model("csCPH")
+
+mdl$info()
+```
+
+```{r}
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/SYN_DEEPHIT",
+  model_key = "csCPH",
+  grid      = NULL,
+  seed      = 123
+)
+```
+
+Run the Fine and grey model 
+
+```{r}
+mdl <- get_cr_model("FGR")
+
+mdl$info()
+```
+
+```{r}
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/SYN_DEEPHIT",
+  model_key = "FGR",
+  grid      = NULL,
+  seed      = 123
+)
+```
+
+
+Run penalized FGR
+
+```{r}
+mdl <- get_cr_model("FGRP")
+mdl$info()
+```
+```{r}
+
+lambda_seq <- exp(seq(log(1), log(1e-4), length.out = 30)) 
+
+grid_list <- list(
+  lambda_seq = lambda_seq,
+  penalty = "RIDGE"
+)
+
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/SYN_DEEPHIT",
+  model_key = "FGRP",
+  grid      = grid_list,
+  seed      = 123
+)
+```
+
+Run RSF
+
+```{r}
+mdl <- get_cr_model("RSF")
+mdl$info()
+```
+
+```{r}
+grid_list <- list(
+  ntree     = c(300, 600),
+  nodesize  = c(5, 15),
+  splitrule = "logrankCR"
+)
+```
+
+```{r}
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/SYN_DEEPHIT",
+  model_key = "RSF",
+  grid      = grid_list,
+  seed      = 123
+)
+```
+
+I had to increase memory size to 24G in my ./~Renviron to make the computation work for this dataset. 
+
+
+```{r}
+
+data_root <- "../BenchResults"
+dataset   <- "SYN_DEEPHIT"
+
+outer_folds = 5
+horizon = max(times)
+
+seed = 54
+
+
+results <- get_results(data_root = data_root, 
+                        dataset = dataset, 
+                        python_models = list( "DeSurv"), 
+                        r_models = list("FGR", "FGRP", "csCPH"), 
+                        outer_folds = outer_folds, 
+                        horizon =  horizon,
+                        seed = seed,
+                        cause_of_interest = 1, 
+                        sample_curves= TRUE)
+
+
+
+
+#models = c("DeepHit", "DeSurv", "FGR", "RSF", "FGRP", "csCPH")
+```
+
+
+```{r}
+plotUtility <- ClinicalUtility(
+  data      = results$all_test_folds,
+  outcome   = "event",
+  ttoutcome = "time",
+  predictors = results$predictor_cols,
+  timepoint = horizon,
+  cmprsk    = TRUE
+)
+
+print(plotUtility)
+```
+
+
+```{r}
+
+res <- results$res
+
+tab <- summarize_out_of_sample(res, num_causes = 2, times)
+
+agg <- aggregate_out_of_sample(tab, metrics = c("bs","ibs","auc","cidx_pec","cidx_survM","ICI","E50","E90","RSB", "Emax"))
+
+plot_out_of_sample(agg, metrics = c("bs", "ibs", "auc", "cidx_pec", "cidx_survM", "ICI", "E50", "E90", "Emax", "RSB"),
+                   cause = 1, plot_tau = TRUE)
+```
+```{r}
+a <- agg[["bs"]]
+a_long <- cbind(
+  a[c("model", "cause", "time")],
+  as.data.frame(a$x)
+)
+
+a_long[(a_long["time"] == max(times) & a_long["cause"] == 1),]
+```
+
+
+```{r}
+b <- agg$ibs
+b_long <- cbind(
+  b[c("model", "cause", "time")],
+  as.data.frame(b$x)
+)
+
+b_long[(b_long["time"] == tail(times, 1) & b_long["cause"] == 1),]
+
+```
+```{r}
+times
+```
+```{r}
+res_rmlt <- results$res_rmlt
+
+tab <- summarize_out_of_sample(res_rmlt, num_causes = 2, times = max(times))
+
+agg <- aggregate_out_of_sample(tab, metrics = c("cidx_pec"))
+
+plot_out_of_sample(agg, metrics = c("cidx_pec"),
+                   cause = 1, plot_tau = TRUE)
+```
+
+
+```{r, echo=TRUE}
+a <- agg[["cidx_pec"]]
+a_long <- cbind(
+  a[c("model", "cause", "time")],
+  as.data.frame(a$x)
+)
+
+a_long[a_long["cause"] == 1,]
+```
+
+```{r}
+library(jsonlite)
+
+data_root <- "../BenchResults"
+dataset   <- "SYN_DEEPHIT"
+model     <- "DeepHit"
+
+for (i in seq_len(outer_folds)) {
+  
+  fold = paste0("outer_", i)
+  dir_1 <- file.path(data_root, dataset, model, fold)
+  
+  f <- file.path(dir_1, "selection.json")
+  txt <- readLines(f, warn = FALSE)
+  txt <- gsub("\\bNaN\\b", "null", txt)
+  j <- fromJSON(paste(txt, collapse = "\n"))
+  
+  cat("Best config in outer: ", i, "\n")
+  print(j$best_cfg)
+
+}
+
+```
+
+
+### save tables
+
+```{r}
+out_dir <- file.path(data_root, dataset, "AggregateMetrics")
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+# save IBS
+out_path <- file.path(out_dir, "agg_ibs.parquet")
+write_parquet(b_long, out_path)
+
+# save RMST cindex
+out_path <- file.path(out_dir, "agg_cidx_pec.parquet")
+write_parquet(a_long, out_path)
+```
+
+
+
