@@ -1,4 +1,3 @@
-library(arrow)
 library(jsonlite)
 library(dplyr)
 
@@ -458,7 +457,7 @@ pool_cifs_mean <- function(cif_list) {
 
 # as model.matrix would do, expanding factors, and building a numeric matrix
 remake_X <- function(train_df, new_df, feature_cols) {
-
+  #browser()
   tr <- train_df[, feature_cols, drop = FALSE]
   nw <- new_df[,  feature_cols, drop = FALSE]
   
@@ -485,18 +484,22 @@ remake_X <- function(train_df, new_df, feature_cols) {
                                dimnames = list(NULL, miss)))
   }
   X_nw <- X_nw[, colnames(X_tr), drop = FALSE]
-  
+
   # keep vars that have variability
   # it happens that a column has all the same value in some splits
   # then we need to remove, otherwise models fail
   # singularity problem
-  keep_var <- apply(X_tr, 2, function(z) stats::sd(z) > 0)
+  #keep_var <- apply(X_tr, 2, function(z) stats::sd(z) > 0, na.rm = TRUE)
+  keep_var <- apply(X_tr, 2, function(z) stats::sd(z, na.rm = TRUE) > 0)
+  # if is na bc we are running RSF that handle missing values
+  #keep_var[is.na(keep_var)] <- FALSE
   if (any(!keep_var)) {
     X_tr <- X_tr[, keep_var, drop = FALSE]
     X_nw <- X_nw[, keep_var, drop = FALSE]
   }
+  #browser()
   # enforce full column rank (kills remaining singularities)
-  if (ncol(X_tr) > 0) {
+  if (ncol(X_tr) > 0 && !anyNA(X_tr)) {
     q <- qr(X_tr)
     piv <- q$pivot[seq_len(q$rank)]
     X_tr <- X_tr[, piv, drop = FALSE]
@@ -979,8 +982,8 @@ compute_rmlt_from_cif <- function(out,
 get_results <- function(data_root, 
                         dataset, 
                         dataset_prior_imputation = NULL,
-                        python_models, 
-                        r_models, 
+                        python_models = NULL, 
+                        r_models = NULL, 
                         outer_folds, 
                         horizon,
                         seed,
@@ -1040,14 +1043,15 @@ get_results <- function(data_root,
       }
       
       if (model %in% python_models) {
+
         ord <- order(match(df_cif$row_id, df_test$row_id), 
                      df_cif$time, df_cif$cause)
-        
+        #browser()
         df_cif <- df_cif[ord, , drop = FALSE]
         stopifnot(length(df_cif$cif) == n * K * Tm)
         out <- aperm(array(df_cif$cif, dim = c(K, Tm, n)), c(3, 1, 2))
         
-        #browser()
+
         if (sample_curves){
           set.seed(seed)
           ids <- sample.int(n, min(20, n))
