@@ -1,9 +1,9 @@
 ### Nested cross-validation function
 
-source("~/WORK/Benchmark/R/utils.R")
+#source("~/WORK/Benchmark/R/utils.R")
 
-library(future)
-library(future.apply)
+#library(future)
+#library(future.apply)
 
 Sys.setenv(
   OMP_NUM_THREADS = "1",
