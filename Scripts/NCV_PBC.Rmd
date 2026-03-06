@@ -31,7 +31,7 @@ source("../R/metrics.R")
 ### PBC
 
 ```{r}
-pbc <- read_csv("../Datasets/PBC_processed.csv")
+pbc <- read.csv("../Datasets/PBC_processed.csv")
 nrow(pbc)
 ```
 
@@ -172,6 +172,14 @@ nested_cv_from_bench(
   seed      = 123, 
   drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders", "tr")
 )
+
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/PBC_o3_i2_imputed_mice",
+  model_key = "csCPH",
+  grid      = NULL,
+  seed      = 123, 
+  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders", "tr")
+)
 ```
 
 Run the Fine and grey model 
@@ -185,6 +193,13 @@ mdl$info()
 ```{r}
 nested_cv_from_bench(
   out_dir   = "../BenchResults/PBC_o3_i2_imputed_median_mode",
+  model_key = "FGR",
+  grid      = NULL,
+  seed      = 123,
+  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders", "tr")
+)
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/PBC_o3_i2_imputed_mice",
   model_key = "FGR",
   grid      = NULL,
   seed      = 123,
@@ -216,6 +231,15 @@ nested_cv_from_bench(
   drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders", "tr")
 
 )
+
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/PBC_o3_i2_imputed_mice",
+  model_key = "FGRP",
+  grid      = grid_list,
+  seed      = 123,
+  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders", "tr")
+
+)
 ```
 
 
@@ -234,6 +258,9 @@ grid_list <- list(
 )
 ```
 
+
+#### impute with median mode
+
 ```{r}
 nested_cv_from_bench(
   out_dir   = "../BenchResults/PBC_o3_i2_imputed_median_mode",
@@ -244,10 +271,293 @@ nested_cv_from_bench(
 )
 ```
 
+#### impute with mice
+
+```{r}
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/PBC_o3_i2_imputed_mice",
+  model_key = "RSF",
+  grid      = grid_list,
+  seed      = 123, 
+  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders", "tr")
+)
+```
+
+#### not imputed:
+```{r}
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/PBC_o3_i2",
+  model_key = "RSF",
+  grid      = grid_list,
+  seed      = 123, 
+  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders", "tr")
+)
+```
+
+```{r}
+data_root <- "../BenchResults"
+dataset <- "PBC_o3_i2"
+outer_folds = 3
+horizon = 61.34793
+
+seed = 54
+
+
+results <- get_results(data_root = data_root, 
+                        dataset = dataset, 
+                        dataset_prior_imputation = dataset,
+                        python_models = list(), 
+                        r_models = list("RSF"), 
+                        outer_folds = outer_folds, 
+                        horizon =  horizon,
+                        seed = seed,
+                        cause_of_interest = 1, 
+                        sample_curves = TRUE)
+
+
+
+plotUtility <- ClinicalUtility(
+  data      = results$all_test_folds,
+  outcome   = "event",
+  ttoutcome = "time",
+  predictors = results$predictor_cols,
+  timepoint = horizon,
+  cmprsk    = TRUE
+)
+
+print(plotUtility)
+
+tab <- summarize_out_of_sample(results$res, num_causes = 2, times)
+
+agg <- aggregate_out_of_sample(tab, metrics = c("bs","ibs","auc","cidx_pec","cidx_survM","ICI","E50","E90","RSB", "Emax"))
+
+```
+
+
+
+
+
+```{r}
+data_root <- "../BenchResults"
+dataset   <- "PBC_o3_i2_imputed_median_mode"
+dataset_prior_imputation <- "PBC_o3_i2"
+outer_folds = 3
+horizon = 61.34793
+
+seed = 54
+
+
+results2 <- get_results(data_root = data_root, 
+                        dataset = dataset, 
+                        dataset_prior_imputation = dataset_prior_imputation,
+                        python_models = list(), 
+                        r_models = list("RSF"), 
+                        outer_folds = outer_folds, 
+                        horizon =  horizon,
+                        seed = seed,
+                        cause_of_interest = 1, 
+                        sample_curves = TRUE)
+
+
+
+plotUtility <- ClinicalUtility(
+  data      = results2$all_test_folds,
+  outcome   = "event",
+  ttoutcome = "time",
+  predictors = results2$predictor_cols,
+  timepoint = horizon,
+  cmprsk    = TRUE
+)
+
+print(plotUtility)
+
+tab2 <- summarize_out_of_sample(results2$res, num_causes = 2, times)
+
+agg2 <- aggregate_out_of_sample(tab2, metrics = c("bs","ibs","auc","cidx_pec","cidx_survM","ICI","E50","E90","RSB", "Emax"))
+
+```
+
+
+
+
+```{r}
+data_root <- "../BenchResults"
+dataset   <- "PBC_o3_i2_imputed_mice"
+dataset_prior_imputation <- "PBC_o3_i2"
+outer_folds = 3
+horizon = 61.34793
+
+seed = 54
+
+
+results3 <- get_results(data_root = data_root, 
+                        dataset = dataset, 
+                        dataset_prior_imputation = dataset_prior_imputation,
+                        python_models = list(), 
+                        r_models = list("RSF"), 
+                        outer_folds = outer_folds, 
+                        horizon =  horizon,
+                        seed = seed,
+                        cause_of_interest = 1, 
+                        sample_curves = TRUE)
+
+
+
+plotUtility <- ClinicalUtility(
+  data      = results3$all_test_folds,
+  outcome   = "event",
+  ttoutcome = "time",
+  predictors = results3$predictor_cols,
+  timepoint = horizon,
+  cmprsk    = TRUE
+)
+
+print(plotUtility)
+
+tab3 <- summarize_out_of_sample(results3$res, num_causes = 2, times)
+
+agg3 <- aggregate_out_of_sample(tab3, metrics = c("bs","ibs","auc","cidx_pec","cidx_survM","ICI","E50","E90","RSB", "Emax"))
+
+```
+
+
+
+```{r}
+
+agg_to_df <- function(agg_obj, model_name) {
+  a <- agg_obj[["bs"]]  
+
+  data.frame(
+    model = model_name,
+    cause = a$cause,
+    time  = a$time,
+    as.data.frame(a$x),
+    row.names = NULL,
+    check.names = TRUE
+  )
+}
+
+all_long <- rbind(
+  agg_to_df(agg,  "RSF No Imp."),
+  agg_to_df(agg2, "RSF median/mode"),
+  agg_to_df(agg3, "RSF Mice")
+)
+
+df <- all_long[all_long$cause == 1, ]
+df$model <- factor(df$model, levels = unique(df$model))
+
+if (length(unique(df$time)) == 1) {
+  ggplot(df, aes(model, median, color = model)) +
+    geom_point(size = 3) +
+    geom_errorbar(aes(ymin = lwr, ymax = upr), width = .15, linewidth = 1) +
+    #facet_wrap(~cause) +
+    labs(x = "Model", y = "BS", color = "Model") +
+    theme_minimal() +
+    theme(legend.position = "top")
+} else {
+  ggplot(df[df$time %in% times, ], aes(time, median, color = model, fill = model, group = model)) +
+    geom_ribbon(aes(ymin = lwr, ymax = upr), alpha = .15, color = NA) +
+    geom_line(linewidth = 1) +
+    #facet_wrap(~cause) +
+    labs(x = "Time", y = "BS", color = "Model", fill = "Model") +
+    theme_minimal() +
+    theme(legend.position = "top")
+}
+```
+```{r}
+agg_to_df <- function(agg_obj, model_name) {
+  a <- agg_obj[["auc"]]  
+
+  data.frame(
+    model = model_name,
+    cause = a$cause,
+    time  = a$time,
+    as.data.frame(a$x),
+    row.names = NULL,
+    check.names = TRUE
+  )
+}
+
+all_long <- rbind(
+  agg_to_df(agg,  "RSF No Imp."),
+  agg_to_df(agg2, "RSF median/mode"),
+  agg_to_df(agg3, "RSF Mice")
+)
+
+df <- all_long[all_long$cause == 1, ]
+df$model <- factor(df$model, levels = unique(df$model))
+
+if (length(unique(df$time)) == 1) {
+  ggplot(df, aes(model, median, color = model)) +
+    geom_point(size = 3) +
+    geom_errorbar(aes(ymin = lwr, ymax = upr), width = .15, linewidth = 1) +
+    #facet_wrap(~cause) +
+    labs(x = "Model", y = "AUC", color = "Model") +
+    theme_minimal() +
+    theme(legend.position = "top")
+} else {
+  ggplot(df[df$time %in% times, ], aes(time, median, color = model, fill = model, group = model)) +
+    geom_ribbon(aes(ymin = lwr, ymax = upr), alpha = .15, color = NA) +
+    geom_line(linewidth = 1) +
+    #facet_wrap(~cause) +
+    labs(x = "Time", y = "AUC", color = "Model", fill = "Model") +
+    theme_minimal() +
+    theme(legend.position = "top")
+}
+```
+
+
+```{r}
+results$oes
+results2$oes
+results3$oes
+```
+
+```{r}
+to_oe_df <- function(oes, method) {
+  do.call(rbind, lapply(names(oes), function(k) {
+    x <- oes[[k]]
+    data.frame(
+      method = method,
+      cause  = as.integer(sub(".*cause([0-9]+).*", "\\1", k)),
+      time   = as.numeric(sub(".*_t([0-9.]+)$", "\\1", k)),
+      model  = sub("^cif_cause[0-9]+_(.*)_t[0-9.]+$", "\\1", k),
+      OE     = as.numeric(x["OE"]),
+      lower  = as.numeric(x["lower"]),
+      upper  = as.numeric(x["upper"]),
+      stringsAsFactors = FALSE
+    )
+  }))
+}
+
+oe_df <- rbind(
+  to_oe_df(results$oes,  "RSF No Imp."),
+  to_oe_df(results2$oes, "RSF median/mode"),
+  to_oe_df(results3$oes, "RSF Mice")
+)
+
+df <- subset(oe_df, cause == 1)
+
+ggplot(df, aes(x = reorder(method, OE), y = OE)) +
+  geom_hline(yintercept = 1, linetype = 2, color = "grey50") +
+  geom_errorbar(aes(ymin = lower, ymax = upper), width = 0.15, linewidth = 0.5) +
+  geom_point(size = 2) +
+  coord_flip() +
+  theme_minimal(base_size = 11) +
+  labs(x = NULL, y = "O/E (95% CI)")
+
+
+```
+
+
+
+
+#####
+
 ```{r}
 
 data_root <- "../BenchResults"
-dataset   <- "PBC_o3_i2_imputed_median_mode"
+dataset   <- "PBC_o3_i2_imputed_mice"
 dataset_prior_imputation <- "PBC_o3_i2"
 outer_folds = 3
 horizon = 61.34793
@@ -258,7 +568,7 @@ seed = 54
 results <- get_results(data_root = data_root, 
                         dataset = dataset, 
                         dataset_prior_imputation = dataset_prior_imputation,
-                        python_models = list(), 
+                        python_models = list("DeepHit", "DeSurv"), 
                         r_models = list("FGR", "RSF", "FGRP", "csCPH"), 
                         outer_folds = outer_folds, 
                         horizon =  horizon,
@@ -279,217 +589,15 @@ plotUtility <- ClinicalUtility(
 
 print(plotUtility)
 
-models = c("DeepHit", "DeSurv", "FGR", "RSF", "FGRP", "csCPH")
-```
-
-```{r}
-data_root <- "../BenchResults"
-dataset   <- "PBC"
-
-models <- list( "FGR", "RSF", "FGRP", "csCPH")
-outer_folds = 2
-
-res <- list()
-res_rmlt <- list()
-
-all_cifs <- list()
-all_test <- list()
-all_rmlt <- list()
-
-all_test_folds <- NULL
-
-for (model in models) {
-  fold_dir <- file.path(data_root, dataset, model)
-  
-  res[[model]] <- vector("list", outer_folds)
-  res_rmlt[[model]]  <- vector("list", outer_folds)
-  
-  for (v in seq_len(outer_folds)) {
-    cif_path <- file.path(fold_dir, sprintf("outer_%d", v),
-                          "cif.parquet")
-    test_path <- file.path(data_root, dataset, 
-                         sprintf("outer_%d", v), "test.parquet")
-    
-    df_cif <- read_parquet(cif_path)
-    df_test <- read_parquet(test_path)
-    # align row ids 
-    #df_test <- df_test %>% 
-      #arrange(match(row_id, unique(df_cif$row_id)))
-
-    # arrange the df 
-    times  <- sort(unique(df_cif$time))
-    causes <- sort(unique(df_cif$cause))
-    n  <- nrow(df_test)
-    K  <- length(causes)
-    Tm <- length(times)
-    
-    # cause of interest 
-    cause_idx = 1  
-    
-    if (!("row_id" %in% names(df_cif))) {
-      stopifnot(n * K * Tm == nrow(df_cif))
-      df_cif$row_id <- rep(df_test$row_id, each = Tm * K)
-    }
-    
-    # df_cif <- df_cif %>%
-    #   mutate(row_id = factor(row_id, levels=df_test$row_id, 
-    #                          ordered = TRUE), 
-    #          cause = factor(cause, levels = causes, 
-    #                         ordered = TRUE)) %>%
-    #   arrange(row_id, cause, time)
-    
-    # python models need rearrange of array
-    if (model == "DeSurv" || model == "DeepHit"){
-      # python
-      #out <- aperm(array(df_cif$cif,  dim = c(Tm, K, n)), c(3, 2, 1))
-      ord <- order(match(df_cif$row_id, df_test$row_id), 
-                 df_cif$time, df_cif$cause)
-    
-      df_cif <- df_cif[ord, , drop = FALSE]
-      stopifnot(length(df_cif$cif) == n * K * Tm)
-      out <- aperm(array(df_cif$cif, dim = c(K, Tm, n)), c(3, 1, 2))
-      
-      #browser()
-      set.seed(56)
-      ids <- sample(seq_len(n), size = min(50, n))
-      matplot(times, t(out[ids, cause_idx, ]), type = "l", lty = 1,
-              xlab = "Time", 
-              ylab = paste("CIF (cause", causes[cause_idx], ")"),
-              main = paste("Fold", v, "- Cause", causes[cause_idx],
-                           "- Model", model))
-    } else {
-      # R
-      out <- array(df_cif$cif, dim = c(n, K, Tm))
-      
-      set.seed(56)
-      ids <- sample(seq_len(n), size = min(50, n))
-      matplot(times, t(out[ids, cause_idx, ]), type = "l", lty = 1,
-              xlab = "Time", 
-              ylab = paste("CIF (cause", causes[cause_idx], ")"),
-              main = paste("Fold", v, "- Cause", causes[cause_idx],
-                           "- Model", model))
-      
-    }
-
-    ### evaluation of outer_folds at multiple time points
-    res[[model]][[v]] <- score_from_cifs(
-      out      = out,
-      test     = df_test, 
-      times    = times, 
-      causes   = causes, 
-      time_col = "time", 
-      status_col = "event", 
-      metrics = c("brier","auc", 
-                  "cidx_pec", "cidx_survM", 
-                  "calib_measures"),
-      summary = c("ibs"),
-      cens.method = "ipcw", 
-      cens.model = "km"
-    )
-    
-    all_cifs[[model]][[v]] <- out
-    all_test[[v]] <- df_test
-    
-    ### Computation of RMST
-    all_rmlt[[model]][[v]] <- compute_rmlt_from_cif(out, 
-                                      times, 
-                                      tau = max(times))
-    ## Evaluation of RMST of 
-    res_rmlt[[model]][[v]] <- score_from_rmlt(
-        rmlt      = all_rmlt[[model]][[v]],
-        test     = df_test,
-        times    = max(times),
-        causes   = causes,
-        time_col = "time",
-        status_col = "event",
-        metrics = c("cidx_pec"),
-        cens.method = "ipcw",
-        cens.model = "km"
-      )
-    #browser()
-    
-  }
-  #browser()
-  # concatenate folds cifs results, to get the full prediction test
-  all_cifs[[model]] <- abind::abind(all_cifs[[model]], 
-                                    along = 1)
-  
-  # we preselect horizon at 5 years:
-  horizon_idx <- c(5)
-  if (is.null(all_test_folds)) {
-    all_test_folds <- data.frame(do.call(rbind, all_test))
-    horizon <- times[horizon_idx]
-  }
-  
-  ## calibration across all outer folds at once, 
-  ## we could potentially do a calibration plot per fold, 
-  ## but might be better a global calibration plot
-  cause1 <- all_cifs[[model]][ , cause_idx, ]
-  
-  # plotFrame <- CalibrationPlot2(model_name = model,
-  #                              predictions = cause1[, horizon_idx],
-  #                              data = all_test_folds,
-  #                              time = all_test_folds$time,
-  #                              status = all_test_folds$event,
-  #                              tau = horizon,
-  #                              cause=1,
-  #                              cens.code=0,
-  #                              predictions.type = "CIF",
-  #                              method = "pseudovalues",
-  #                              #method = "subdistribution",
-  #                              bandwidth = NULL,
-  #                              quantiles=10,
-  #                              n.knots = 5,
-  #                              graph = TRUE)
-
-  plotFrame <- CalibrationPlot(model_name = model,
-                               predictions = cause1[, horizon_idx],
-                               data = all_test_folds,
-                               time = all_test_folds$time,
-                               status = all_test_folds$event,
-                               tau = horizon,
-                               cause=cause_idx,
-                               cens.code=0,
-                               loess_smoothing = TRUE,
-                               predictions.type = "CIF",
-                               #method = "subdistribution",
-                               bandwidth = NULL,
-                               graph = TRUE)
-
-  print(plotFrame$graphs)
-  
-  
-  col_name <- paste0(
-    "cif_cause", cause_idx, "_", model, "_t",
-    round(horizon, 1)
-  )
-  all_test_folds[[col_name]] <- as.numeric(cause1[, horizon_idx])
-}
-
-
-predictor_cols <- paste0(
-  "cif_cause", cause_idx, "_", models, "_t", round(horizon, 1)
-)
-
-plotUtility <- ClinicalUtility(
-  data      = all_test_folds,
-  outcome   = "event",
-  ttoutcome = "time",
-  predictors = predictor_cols,
-  timepoint = horizon,
-  cmprsk    = TRUE
-)
-
-print(plotUtility)
 ```
 
 
 ```{r}
-tab <- summarize_out_of_sample(res, num_causes = 2, times)
+tab <- summarize_out_of_sample(results$res, num_causes = 2, times)
 
-agg <- aggregate_out_of_sample(tab, metrics = c("bs","ibs","auc","cidx_pec","cidx_survM","ICI","E50","E90","RSB", "Emax"))
+agg <- aggregate_out_of_sample(tab, metrics = c("bs","ibs","auc","ICI","E50","E90","RSB", "Emax"))
 
-plot_out_of_sample(agg, metrics = c("bs", "ibs", "auc", "cidx_pec", "cidx_survM", "ICI", "E50", "E90", "Emax", "RSB"),
+plot_out_of_sample(agg, metrics = c("bs", "ibs", "auc", "ICI", "E50", "E90", "Emax", "RSB"),
                    cause = 1, plot_tau = TRUE)
 ```
 ```{r}
@@ -499,7 +607,7 @@ a_long <- cbind(
   as.data.frame(a$x)
 )
 
-a_long[(a_long["time"] == 60.1 & a_long["cause"] == 1),]
+a_long[(a_long["time"] == 61.34793 & a_long["cause"] == 1),]
 ```
 
 
@@ -517,7 +625,7 @@ b_long[(b_long["time"] == tail(times, 1) & b_long["cause"] == 1),]
 times
 ```
 ```{r}
-tab <- summarize_out_of_sample(res_rmlt, num_causes = 2, times = max(times))
+tab <- summarize_out_of_sample(results$res_rmlt, num_causes = 2, times = max(times))
 
 agg <- aggregate_out_of_sample(tab, metrics = c("cidx_pec"))
 

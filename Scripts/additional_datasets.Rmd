@@ -53,9 +53,9 @@ PFI.time.2.cr: progression-free interval time in days, whose values are the same
 
 ```{r}
 
-clinical = "../Datasets/clinical_PANCAN_patient_with_followup.tsv"
+clinical = "../Datasets/Others/clinical_PANCAN_patient_with_followup.tsv"
 
-follow_up= "../Datasets/TCGA-CDR-SupplementalTableS1.xlsx"
+follow_up= "../Datasets/Others/TCGA-CDR-SupplementalTableS1.xlsx"
 
 ```
 
@@ -161,14 +161,6 @@ We need to take a decision about how to deal with dataset covariates, and prepro
 
 ### 2) CBioPortal 
 
-
-
-
-### Problems with the api
-
-
-The API is not working as in the past. I have created an issue in their github. The problem is that the api does not fetch as many datasets as before with "getStudies()". 
-
 ```{r}
 # Load bioportal object
 cbio <- cBioPortal()
@@ -200,31 +192,6 @@ for (colname in colnames(mb_clinical_data)) {
 head(mb_clinical_data)
 
 ```
-
-```{r}
-all_studies <- available_studies()
-study <- all_studies[grep("METABRIC", all_studies$name),]
-
-```
-
-
-However, I found an alternative.
-
-```{r}
-resp <- cbio$getAllStudiesUsingGET()
-parsedResponse <- httr::content(resp)
-
-```
-
-
-
-## Needs modification after API not working as expected anymore
-
-
-
-
-
-
 
 
 How many studies do we have in CBioPortal?

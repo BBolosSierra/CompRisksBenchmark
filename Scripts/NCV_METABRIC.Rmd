@@ -287,7 +287,7 @@ results <- get_results(data_root = data_root,
                         horizon =  horizon,
                         seed = seed,
                         cause_of_interest = 1, 
-                        sample_curves = FALSE)
+                        sample_curves = TRUE)
 
 
 

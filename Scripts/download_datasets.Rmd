@@ -595,7 +595,7 @@ file_path = "../../../../../Volumes/Expansion/SEER_v5/export.txt"
 file.exists(file_path)
 
 seer = read.delim(file_path, header = FALSE, sep = "\t", 
-                  na = c("", "NA", "Blank(s)", "Unknown", "Borderline/Unknown", "Unknown/unstaged", "UNK Stage"))
+                  na = c("", "NA", "Blank(s)", "Unknown", "Borderline/Unknown", "Unknown/unstaged", "UNK Stage", "None/Unknown", "No/Unknown"))
 
 ```
 
@@ -626,13 +626,27 @@ colnames(seer) <- cols
 seer
 ```
 
-
 ```{r}
 pct_missing <- 100 * colMeans(is.na(seer))
 pct_missing
 ```
 ```{r}
-df <- seer[, (colMeans(is.na(seer)) * 100) < 60, drop = FALSE]
+# first iteration oof looking at this data: 
+#df <- seer[, (colMeans(is.na(seer)) * 100) < 60, drop = FALSE]
+
+
+setdiff(colnames(seer), colnames(df))
+```
+
+```{r}
+colnames(df)
+
+```
+
+
+```{r}
+# second iteration
+df <- seer[, (colMeans(is.na(seer)) * 100) < 34, drop = FALSE]
 
 
 setdiff(colnames(seer), colnames(df))
@@ -643,10 +657,13 @@ colnames(df)
 ```
 
 ```{r}
-df1 = df[complete.cases(df),]
+df1 = df#[complete.cases(df),]
 
 df1
 ```
+
+
+
 
 One by one column 
 
@@ -672,6 +689,10 @@ df1$`Age recode with <1 year olds and 90+` <- y
 ```{r}
 df1$Sex <- ifelse(df1$Sex == "Female", 0, 1)
 df1$Sex <- as.factor(df1$Sex)
+table(df1$Sex) * 100 / nrow(df1)
+```
+```{r}
+df1 <- df1[ , names(df1) != "Sex", drop = FALSE]
 ```
 
 
@@ -687,12 +708,14 @@ We drop year of diagnoses
 max(df1$`Year of diagnosis`)
 min(df1$`Year of diagnosis`)
 
-df1 <- df1[ , names(df1) != "Year of diagnosis", drop = FALSE]
+#df1 <- df1[ , names(df1) != "Year of diagnosis", drop = FALSE]
 ```
 
 
 ```{r}
 table(df1$`Race and origin recode (NHW, NHB, NHAIAN, NHAPI, Hispanic)`)
+
+df1$`Race and origin recode (NHW, NHB, NHAIAN, NHAPI, Hispanic)` <- ifelse(df1$`Race and origin recode (NHW, NHB, NHAIAN, NHAPI, Hispanic)` == "Non-Hispanic Unknown Race", NA, df1$`Race and origin recode (NHW, NHB, NHAIAN, NHAPI, Hispanic)`)
 ```
 ```{r}
 table(df1$`Site recode ICD-O-3/WHO 2008`)
@@ -723,19 +746,21 @@ df1 <- df1[ , names(df1) != "Histologic Type ICD-O-3", drop = FALSE]
 table(df1$Laterality)
 ```
 ```{r}
-lat <- trimws(as.character(df1$Laterality))
+#lat <- trimws(as.character(df1$Laterality))
 
-keep <- lat %in% c("Left - origin of primary", "Right - origin of primary")
-df2 <- df1[keep, , drop = FALSE]
+df1$Laterality <- ifelse(df1$Laterality  %in% c("Left - origin of primary", "Right - origin of primary"),  df1$Laterality, NA) 
 
-df2
+table(df1$Laterality, useNA = "ifany")
+
 ```
 
 ```{r}
-df2$Laterality <- ifelse(df2$Laterality == "Right - origin of primary", 0, 1)
-df2$Laterality <- as.factor(df2$Laterality)
+#df2$Laterality <- ifelse(df2$Laterality == "Right - origin of primary", 0, 1)
+#df2$Laterality <- as.factor(df2$Laterality)
 
-table(df2$Laterality)
+#table(df2$Laterality)
+
+df2 <- df1
 ```
 
 
@@ -757,16 +782,22 @@ df2 <- df2[ , names(df2) != "Primary Site", drop = FALSE]
 
 
 ```{r}
-table(df2$`Summary stage 2000 (1998-2017)`)
+table(df2$`Summary stage 2000 (1998-2017)`, df2$`Primary Site - labeled`, useNA = "ifany")
+```
+
+
+```{r}
+table(df2$`Summary stage 2000 (1998-2017)`, useNA = "ifany")
 ```
 
 We have TNM separately and together, let's keep the summary:
 
 ```{r}
-table(df2$`Breast - Adjusted AJCC 6th Stage (1988-2015)`)
+#table(df2$`Breast - Adjusted AJCC 6th Stage (1988-2015)`)
 ```
 ```{r}
-df2 <- df2[ , !names(df2) %in% c("Breast - Adjusted AJCC 6th T (1988-2015)", 
+df2 <- df2[ , !names(df2) %in% c("Primary Site - labeled", 
+                                 "Breast - Adjusted AJCC 6th T (1988-2015)", 
                               "Breast - Adjusted AJCC 6th N (1988-2015)", 
                               "Breast - Adjusted AJCC 6th M (1988-2015)"), drop = FALSE]
 ```
@@ -792,7 +823,12 @@ mm[code >= 401L & code <= 989L] <- NA_integer_
 df2$`Tumor Size Over Time Recode (1988+)` <- mm
 ```
 ```{r}
-df3 <- df2[complete.cases(df2),]
+table(df2$`Tumor Size Over Time Recode (1988+)`, useNA = "ifany")
+```
+
+
+```{r}
+df3 <- df2#[complete.cases(df2),]
 ```
 
 ```{r}
@@ -824,6 +860,22 @@ df3$`Tumor Size Over Time Recode (1988+)` <- as.double(df3$`Tumor Size Over Time
 table(df3$`Marital status at diagnosis`)
 ```
 ```{r}
+ms <- trimws(df3[["Marital status at diagnosis"]])
+
+notmar <- c("Divorced", "Separated", "Single (never married)",
+            "Widowed", "Unmarried or Domestic Partner")
+
+df3$Married <- ifelse(ms == "Married (including common law)", "Married",
+                       ifelse(ms %in% notmar, "Not married", NA))
+df3$Married <- factor(df3$Married, levels = c("Married", "Not married"))
+
+table(df3$Married, useNA = "ifany")
+
+df3 <- df3[ , !names(df3) %in% c("Marital status at diagnosis"), drop = FALSE]
+```
+
+
+```{r}
 table(df3$`Median household income inflation adj to 2023`)
 ```
 
@@ -852,7 +904,7 @@ df3$`Median household income inflation adj to 2023` <- as.integer(round(mid))
 
 ```
 ```{r}
-df4 <- df3[complete.cases(df3),]
+df4 <- df3#[complete.cases(df3),]
 
 ```
 
@@ -890,7 +942,7 @@ table(df4$`Rural-Urban Continuum Code`, useNA = "ifany")
 
 
 ```{r}
-df5 <- df4[complete.cases(df4),]
+df5 <- df4#[complete.cases(df4),]
 
 ```
 
@@ -917,10 +969,21 @@ https://staging.seer.cancer.gov/cs/schema/02.05.50/breast/?breadcrumbs=(~schema_
 df5[names(df5) %in% c("Tumor Size Over Time Recode (1988+)", "CS tumor size (2004-2015)", "Regional nodes positive (1988+)", "CS lymph nodes (2004-2015)")]
 ```
 
+https://seer.cancer.gov/tumorsize/
+
+```{r}
+table(df5$`Tumor Size Over Time Recode (1988+)`, useNA = "ifany")
+```
+
+
 Careful that > that 90 means unknown, no nodes examined and so on... 
 
 ```{r}
-table(df5$`Regional nodes positive (1988+)`)
+table(df5$`Regional nodes positive (1988+)`, useNA = "ifany")
+```
+```{r}
+df5$`Regional nodes positive (1988+)` <- ifelse(df5$`Regional nodes positive (1988+)` >= 90, NA, 
+                                              df5$`Regional nodes positive (1988+)`)
 ```
 
 
@@ -929,8 +992,7 @@ All these following variables are more or less captured previously by staging. T
 ```{r}
 df5 <- df5[ , !names(df5) %in% c("CS tumor size (2004-2015)", "CS extension (2004-2015)", "CS lymph nodes (2004-2015)",
                                  "CS mets at dx (2004-2015)", "CS Tumor Size/Ext Eval (2004-2015)", 
-                                 "CS Reg Node Eval (2004-2015)", "CS Mets Eval (2004-2015)", 
-                                 "Regional nodes positive (1988+)"), drop = FALSE]
+                                 "CS Reg Node Eval (2004-2015)", "CS Mets Eval (2004-2015)"), drop = FALSE]
 ```
 
 
@@ -947,73 +1009,267 @@ df5$`RX Summ--Surg Prim Site (1998+)` <- ifelse(df5$`RX Summ--Surg Prim Site (19
 ```
 
 ```{r}
-df6 <- df5[complete.cases(df5),]
-
-# just surgery or not
-df6$`RX Summ--Surg Prim Site (1998+)` <- ifelse(df6$`RX Summ--Surg Prim Site (1998+)` == 0, 0, 
-                                                1)
-
-df6$`RX Summ--Surg Prim Site (1998+)` <- as.integer(df6$`RX Summ--Surg Prim Site (1998+)`)
+df6 <- df5[ , !names(df5) %in% c( "Chemotherapy recode (yes, no/unk)", "Radiation recode", "Race and origin (recommended by SEER)", "Total number of benign/borderline tumors for patient"), drop = FALSE]
 ```
+
 
 ```{r}
 df6
 ```
 
-It does not help No/Unknown. We would only keep "RX Surgery" as a treatment variable;
-
 ```{r}
-table(df6$`Chemotherapy recode (yes, no/unk)`)
+table(df6$`RX Summ--Surg Prim Site (1998+)`, useNA = "ifany")
 ```
 
 
 ```{r}
-table(df6$`Radiation recode`)
+df7 <- df6[complete.cases(df6),]
+
+df7
+```
+
+
+```{r}
+# just surgery or not
+df7$`RX Summ--Surg Prim Site (1998+)` <- ifelse(df7$`RX Summ--Surg Prim Site (1998+)` == 0, 0, 
+                                                1)
+
+df7$`RX Summ--Surg Prim Site (1998+)` <- as.integer(df7$`RX Summ--Surg Prim Site (1998+)`)
+```
+
+```{r}
+df7
+```
+
+It does not help No/Unknown. We would only keep "RX Surgery" as a treatment variable;
+
+```{r}
+#table(df7$`Chemotherapy recode (yes, no/unk)`)
+```
+
+
+```{r}
+#table(df7$`Radiation recode`)
 ```
 
 Final dataset:
 
 
 ```{r}
-table(df6$`COD to site recode`)
+table(df7$`COD to site recode`)
 
 ```
 
 
 
 ```{r}
-df6$CR_Status <- ifelse (df6$`COD to site recode` == "Alive", 0, 
-                             ifelse(df6$`COD to site recode` == "Breast", 1, 2))
-df6$CR_Status <- as.integer(df6$CR_Status)
+df7$CR_Status <- ifelse (df7$`COD to site recode` == "Alive", 0, 
+                             ifelse(df7$`COD to site recode` == "Breast", 1, 2))
+df7$CR_Status <- as.integer(df7$CR_Status)
 ```
 
 ```{r}
-table(df6$CR_Status)
+table(df7$CR_Status)
 ```
 
 ```{r}
-table(df6$CR_Status) / (nrow(df6)) * 100
+table(df7$CR_Status) / (nrow(df7)) * 100
 ```
 
 ```{r}
-df6 <- df6[ , !names(df6) %in% c("COD to site recode", "Chemotherapy recode (yes, no/unk)", "Radiation recode", "Race and origin (recommended by SEER)"), drop = FALSE]
-```
-
-
-```{r}
-df6
-```
-```{r}
-df6$`Rural-Urban Continuum Code` <- as.factor(df6$`Rural-Urban Continuum Code`)
-df6$`PR Status Recode Breast Cancer (1990+)` <- as.factor(df6$`PR Status Recode Breast Cancer (1990+)`)
-df6$`ER Status Recode Breast Cancer (1990+)` <- as.factor(df6$`ER Status Recode Breast Cancer (1990+)`)
-df6$`RX Summ--Surg Prim Site (1998+)` <- as.factor(df6$`RX Summ--Surg Prim Site (1998+)`)
+df7 <- df7[ , !names(df7) %in% c("COD to site recode"), drop = FALSE]
 ```
 
 
 ```{r}
-df6 <- df6[ , !names(df6) %in% c("Total number of benign/borderline tumors for patient"), drop = FALSE]
+df7
 ```
+```{r}
+df7$`Rural-Urban Continuum Code` <- as.factor(df7$`Rural-Urban Continuum Code`)
+df7$`PR Status Recode Breast Cancer (1990+)` <- as.factor(df7$`PR Status Recode Breast Cancer (1990+)`)
+df7$`ER Status Recode Breast Cancer (1990+)` <- as.factor(df7$`ER Status Recode Breast Cancer (1990+)`)
+df7$`RX Summ--Surg Prim Site (1998+)` <- as.factor(df7$`RX Summ--Surg Prim Site (1998+)`)
+```
+
+
+
+
+Turns out that there are duplicated patients. Instead of removing them, we are going to create a column with number of prior diagnosis and keep the last diagnosis information. 
+
+Alternatively you could encode it as prior diagnoses <1 year, <5 years, >5 years. 
+
+```{r}
+df7[duplicated(df7[["Patient ID"]]) | duplicated(df7[["Patient ID"]], fromLast = TRUE), ]
+```
+
+
+```{r}
+orig_row <- seq_len(nrow(df7))
+df7[["Year of diagnosis"]]<- as.integer(df7[["Year of diagnosis"]])
+
+o <- order(df7[["Patient ID"]], df7[["Year of diagnosis"]], -df7[["Survival months"]], na.last = TRUE)
+df7 <- df7[o, ]
+
+pid  <- df7[["Patient ID"]]
+year <- df7[["Year of diagnosis"]]
+```
+
+
+```{r}
+max_year <- ave(year, pid, FUN = max)
+is_last_year <- year == max_year
+
+# number of records that the patient has 
+n_total <- ave(year, pid, FUN = length)
+n_last  <- ave(year, pid, FUN = function(x) sum(x == max(x)))
+```
+
+
+```{r}
+#df7$n_total_cancers <- n_total
+
+df7 <- df7[!duplicated(df7[["Patient ID"]], fromLast = TRUE), ]
+
+
+```
+
+```{r}
+
+df7[duplicated(df7[["Patient ID"]]) | duplicated(df7[["Patient ID"]], fromLast = TRUE), ]
+
+```
+```{r}
+df7[df7[["Patient ID"]] == 4979, ]
+```
+```{r}
+df7 <- df7[ , !names(df7) %in% c("Year of diagnosis"), drop = FALSE]
+```
+
+```{r}
+df7
+```
+
+
+```{r}
+library(gtsummary)
+# Create the table
+summary_table <- df7[, 2:ncol(df7)] %>% 
+tbl_summary(
+  by = CR_Status,
+  statistic = list(all_continuous() ~ "{mean} ({sd})",
+                   all_categorical() ~ "{n} ({p}%)"
+))
+
+# Covert into latex
+latex_code <- summary_table %>%
+  as_kable(format = "latex", booktabs = TRUE, caption = "Summary Table by Outcome", label = "tab:summary")
+
+```
+```{r}
+summary_table
+```
+
+```{r}
+hist(df7$`Survival months`, breaks=100)
+```
+
+
+```{r}
+#write.csv(df7, file = "../../../../../Volumes/Expansion/SEER_v5/seer_clean.csv", row.names = FALSE)
+#write.csv(df7$`Patient ID`, file = "../../../../../Volumes/Expansion/SEER_v5/seer_id_clean.csv", row.names = FALSE)
+```
+
+```{r}
+names(df7)[names(df7) == "Survival months"] <- "CR_time"
+# convert the real column\
+fg <- df7
+
+fg$CR_Status <- factor(
+  as.integer(fg$CR_Status),
+  levels = c(0, 1, 2),
+  labels = c("Censored", "Cause 1", "Cause 2")
+)
+ggplot(fg, aes(x = CR_time)) +
+  geom_histogram(bins = 100) +
+  facet_wrap(~ CR_Status) +
+  labs(x = "Time (months)", y = "Count")
+
+```
+```{r}
+write.csv(df7, file = "../../../../../Volumes/Expansion/SEER_v5/seer_clean.csv", row.names = FALSE)
+
+```
+
+
+
+
+```{r}
+table(df7$CR_Status)
+```
+
+
+
+```{r}
+file_path = "../../../../../Volumes/Expansion/SEER_v1/export.txt"
+file.exists(file_path)
+
+df_extension <- read.delim(file_path, header = FALSE, sep = "\t", 
+                  na = c("", "NA", "Blank(s)", "Unknown", "Borderline/Unknown", "Unknown/unstaged", "UNK Stage"))
+
+```
+
+```{r}
+dic_path = "../../../../../Volumes/Expansion/SEER_v1/export.dic"
+dic_lines <- readLines(dic_path, warn = FALSE)
+dic_lines[1:min(30, length(dic_lines))]
+```
+
+```{r}
+m <- regexec("^Var([0-9]+)Name=(.*)$", dic_lines)
+r <- regmatches(dic_lines, m)
+
+vars <- r[lengths(r) > 0]
+vars_df <- data.frame(
+  var_num = as.integer(vapply(vars, `[[`, "", 2)),
+  var_name = trimws(vapply(vars, `[[`, "", 3)),
+  stringsAsFactors = FALSE
+)
+
+cols <- vars_df$var_name
+colnames(df_extension) <- cols
+```
+
+
+```{r}
+table(df_extension$`LN Positive Axillary Level I-II Recode (2010+)`, useNA = "ifany")
+```
+
+```{r}
+table(df7$`HER2 Overall Summary Recode (2018+)`, useNA = "ifany")
+```
+
+
+```{r}
+df7 <- merge(df6, df_extension[, c("Patient ID", "LN Positive Axillary Level I-II Recode (2010+)", "HER2 Overall Summary Recode (2018+)")], 
+             by = "Patient ID", all.x = TRUE)
+
+dim(df7)
+```
+
+
+
+```{r}
+table(df7$`LN Positive Axillary Level I-II Recode (2010+)`, useNA = "ifany")
+```
+
+```{r}
+table(df7$`HER2 Overall Summary Recode (2018+)`, useNA = "ifany")
+```
+
+```{r}
+
+```
+
 ```{r}
 # Create the table
 summary_table <- df6[, 2:ncol(df6)] %>% 
