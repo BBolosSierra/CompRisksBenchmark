@@ -115,7 +115,7 @@ def _to_tensor(x, dtype):
 
 def _make_loaders(x_tr, t_tr, e_tr, x_va=None, t_va=None, e_va=None, batch_size=128, shuffle_train=True):
     ds_tr = TensorDataset(_to_tensor(x_tr, torch.float32), _to_tensor(t_tr, torch.float32), _to_tensor(e_tr, torch.long))
-    tr_loader = DataLoader(ds_tr, batch_size=batch_size, shuffle=shuffle_train, pin_memory=(DEVICE.type=="cuda"), drop_last=True)
+    tr_loader = DataLoader(ds_tr, batch_size=batch_size, shuffle=shuffle_train, pin_memory=(DEVICE.type=="cuda"))
     if x_va is None:
         return tr_loader, None
     ds_va = TensorDataset(_to_tensor(x_va, torch.float32), _to_tensor(t_va, torch.float32), _to_tensor(e_va, torch.long))
@@ -661,6 +661,7 @@ def plot_out_of_sample(agg, metric="cidx", cause=None):
             "FGR":     "#00BFC4",
             "FGRP":    "#619CFF",
             "RSF":     "#F564E3"}
+
 
     use_time = ("time" in df.columns) and df["time"].notna().any()
 

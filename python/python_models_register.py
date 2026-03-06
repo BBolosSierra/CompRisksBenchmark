@@ -216,6 +216,7 @@ class DeepHitRegister(ModelRegister):
         Ntr = xs_tr.shape[0]
         bs = int(cfg["batch_size"])
 
+        # avoiding that there is batch norm when only 1 
         bs = min(bs, Ntr)
         if bs < 2:
             batch_norm = False
@@ -674,13 +675,14 @@ def run_fold2(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root
                 imp_list.append(imp_m)
         # imp_list as long as many imputed datasets we got
         # imp_pooled is as long as the number of columns
-        imp_pooled = np.mean(np.stack(imp_list, axis=0), axis=0) 
-        imp_std_between_imp = np.std(np.stack(imp_list, axis=0), axis=0, ddof=1)
-        (out_dir / "perm_importance.json").write_text(json.dumps({
-            "imp_pooled": imp_pooled.tolist(),
-            "imp_std_between_imp": imp_std_between_imp.tolist(),
-            "colnames" : colnames
-        }, indent=2))
+        if registered_model.name == "DeSurv": 
+            imp_pooled = np.mean(np.stack(imp_list, axis=0), axis=0) 
+            imp_std_between_imp = np.std(np.stack(imp_list, axis=0), axis=0, ddof=1)
+            (out_dir / "perm_importance.json").write_text(json.dumps({
+                "imp_pooled": imp_pooled.tolist(),
+                "imp_std_between_imp": imp_std_between_imp.tolist(),
+                "colnames" : colnames
+            }, indent=2))
 
         cif = np.mean(np.stack(preds, axis=0), axis=0)
         o0 = outer_items[0]
@@ -730,7 +732,7 @@ def main():
     HP_GRID_GRI_DESURV = hyperparam_dics.HP_GRID_GRI_DESURV
     HP_GRID_GRI_DEEPHIT = hyperparam_dics.HP_GRID_GRI_DEEPHIT
 
-    datasets = {"METABRIC", "HD", "FRAMINGHAM", "SYN_DEEPHIT"}
+    datasets = {"METABRIC", "HD", "FRAMINGHAM", "SYN_DEEPHIT", "PBC_o3_i2_imputed_mice"}
     if args.dataset in datasets and args.model == "DeepHit":
         HP_GRID = HP_GRID_DEFAULT_DEEPHIT
     elif args.dataset in datasets and args.model == "DeSurv":
