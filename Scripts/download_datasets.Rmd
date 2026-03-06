@@ -626,6 +626,15 @@ colnames(seer) <- cols
 seer
 ```
 
+
+```{r}
+seer$CR_Status <- ifelse (seer$`COD to site recode` == "Alive", 0, 
+                             ifelse(seer$`COD to site recode` == "Breast", 1, 2))
+seer$CR_Status <- as.integer(seer$CR_Status)
+
+table(seer$CR_Status) * 100 / nrow(seer)
+```
+
 ```{r}
 pct_missing <- 100 * colMeans(is.na(seer))
 pct_missing
@@ -1063,18 +1072,23 @@ table(df7$`COD to site recode`)
 
 
 ```{r}
-df7$CR_Status <- ifelse (df7$`COD to site recode` == "Alive", 0, 
-                             ifelse(df7$`COD to site recode` == "Breast", 1, 2))
-df7$CR_Status <- as.integer(df7$CR_Status)
+#df7$CR_Status <- ifelse (df7$`COD to site recode` == "Alive", 0, 
+#                             ifelse(df7$`COD to site recode` == "Breast", 1, 2))
+#df7$CR_Status <- as.integer(df7$CR_Status)
 ```
 
 ```{r}
-table(df7$CR_Status)
+#table(df7$CR_Status)
 ```
 
 ```{r}
 table(df7$CR_Status) / (nrow(df7)) * 100
 ```
+
+
+originally it was in the seer
+0        1        2 
+67.41480 13.79833 18.78687 
 
 ```{r}
 df7 <- df7[ , !names(df7) %in% c("COD to site recode"), drop = FALSE]
@@ -1204,7 +1218,7 @@ write.csv(df7, file = "../../../../../Volumes/Expansion/SEER_v5/seer_clean.csv",
 
 
 ```{r}
-table(df7$CR_Status)
+table(df7$CR_Status) * 100/ nrow(df7)
 ```
 
 
@@ -1295,7 +1309,44 @@ summary_table
 write.csv(df6, file = "../../../../../Volumes/Expansion/SEER_v5/seer_clean.csv", row.names = FALSE)
 ```
 
+Sampling 50,000
 
+```{r}
 
+tab  <- table(df7$CR_Status)
 
+p <- prop.table(table(df7$CR_Status))
+
+idx_by <- split(seq_len(nrow(df7)), df7$CR_Status)
+
+# ---- 50,000 ----
+n50 <- round(50000 * p)
+n50[1] <- n50[1] + (50000 - sum(n50))
+
+i50 <- unlist(mapply(sample, idx_by, n50[names(idx_by)], SIMPLIFY = FALSE), use.names = FALSE)
+df7_50k <- df7[i50, ]
+
+# ---- 100,000 ----
+n100 <- round(100000 * p)
+n100[1] <- n100[1] + (100000 - sum(n100))  
+
+i100 <- unlist(mapply(sample, idx_by, n100[names(idx_by)], SIMPLIFY = FALSE), use.names = FALSE)
+df7_100k <- df7[i100, ]
+```
+
+```{r}
+p
+```
+
+```{r}
+table(df7_50k$CR_Status) * 100 / nrow(df7_50k)
+```
+
+```{r}
+table(df7_100k$CR_Status) * 100 / nrow(df7_100k)
+```
+```{r}
+write.csv(df7_50k, file = "../../../../../Volumes/Expansion/SEER_v5/seer_clean_50k.csv", row.names = FALSE)
+write.csv(df7_100k, file = "../../../../../Volumes/Expansion/SEER_v5/seer_clean_100k.csv", row.names = FALSE)
+```
 

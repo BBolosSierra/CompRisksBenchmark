@@ -42,7 +42,7 @@ register_cr_model(
                           mtry      = mtry,
                           nodesize  = nodesize,
                           splitrule = splitrule, 
-                          na.action = "na.random")
+                          na.action = "na.impute")
     
     train_times <- fits$time.interest
     structure(list(causes = causes, fits = fits), class = c("cr_model_rsf","cr_model"))
@@ -54,7 +54,7 @@ register_cr_model(
     x_new <- as.data.frame(x_new)
     times <- as.numeric(times)
     # get preedictions
-    pr <- randomForestSRC::predict.rfsrc(fit_obj$fit, newdata = x_new,  na.action = "na.random")
+    pr <- randomForestSRC::predict.rfsrc(fit_obj$fit, newdata = x_new,  na.action = "na.impute")
     train_t <- pr$time.interest
     n <- nrow(x_new)
     K <- length(fit_obj$causes)
