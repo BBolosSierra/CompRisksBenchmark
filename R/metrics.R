@@ -912,10 +912,11 @@ score_from_rmlt <- function(rmlt, test, times, causes,
       colnames(pred_mat) <- paste0("times_", times)
       
       preds_list <- setNames(list(pred_mat), paste0("cause_", k))
-      
+      #browser()
       cidx_pec <- pec::cindex(
         object      = preds_list,
         formula     = f,
+        cause       = k, 
         data        = test,
         eval.times  = times,
         cens.model  = "marginal",
