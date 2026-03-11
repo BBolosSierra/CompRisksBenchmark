@@ -1,0 +1,204 @@
+---
+title: "test_3causses"
+output: html_document
+date: "2026-03-10"
+---
+
+
+```{r}
+library(Hmisc)
+library(prodlim)
+library(survival)
+library(purrr)
+library(tibble)
+library(data.table)
+library(ggplot2)
+library(pseudo)
+library(arrow)
+```
+
+```{r}
+source("../R/utils.R")
+source("../R/registry.R")
+source("../R/model_FGR.R")
+source("../R/model_FGRP.R")
+source("../R/model_RSF.R")
+source("../R/model_csCPH.R")
+source("../R/nested_cv.R")
+source("../R/metrics.R")
+```
+
+## R Markdown
+
+This is an R Markdown document. Markdown is a simple formatting syntax for authoring HTML, PDF, and MS Word documents. For more details on using R Markdown see <http://rmarkdown.rstudio.com>.
+
+When you click the **Knit** button a document will be generated that includes both content as well as the output of any embedded R code chunks within the document. You can embed an R code chunk like this:
+
+```{r }
+simulate_competing_risks <- function(n = 2000, p = 3, seed = 1,
+                                     base_rates = c(0.02, 0.03, 0.01), 
+                                     beta = NULL, 
+                                     censor_rate = 0.015,
+                                     admin_censor_time = NULL) {
+  set.seed(seed)
+
+  # Covariates
+  X <- matrix(rnorm(n * p), nrow = n, ncol = p)
+  colnames(X) <- paste0("x", seq_len(p))
+
+  # Coefficients
+  if (is.null(beta)) {
+    beta <- matrix(0, nrow = p, ncol = 3)
+    beta[seq_len(min(p, 3)), ] <- rbind(
+      c( 0.6, -0.2,  0.1),
+      c(-0.4,  0.5,  0.2),
+      c( 0.2,  0.1, -0.5)
+    )[seq_len(min(p, 3)), , drop = FALSE]
+  }
+  stopifnot(is.matrix(beta), nrow(beta) == p, ncol(beta) == 3)
+
+  # Cause-specific hazards: lambda_k(x) = base_rates[k] * exp(x %*% beta[,k])
+  linpred <- X %*% beta                      # n x 3
+  rates <- sweep(exp(linpred), 2, base_rates, `*`)  # n x 3
+
+  # Latent event times for each cause (exponential)
+  Tmat <- cbind(
+    rexp(n, rate = rates[, 1]),
+    rexp(n, rate = rates[, 2]),
+    rexp(n, rate = rates[, 3])
+  )
+  true_cause <- max.col(-Tmat)
+  true_time <- Tmat[cbind(seq_len(n), true_cause)]
+
+  C <- rexp(n, rate = censor_rate)
+  if (!is.null(admin_censor_time)) C <- pmin(C, admin_censor_time)
+
+  # Observed
+  time <- pmin(true_time, C)
+  status <- ifelse(true_time <= C, true_cause, 0)
+
+  df <- data.frame(X, time = time, status = status,
+                   true_time = true_time, true_cause = true_cause,
+                   row.names = NULL)
+  df
+}
+
+df <- simulate_competing_risks(n = 5000, p = 3, seed = 42, admin_censor_time = 50)
+
+head(df)
+table(df$status)
+
+```
+
+
+```{r}
+df2 <- df[df$status %in% c(0,1,2,3), ]
+df2$status <- factor(df2$status,
+                     levels = c(0,1,2,3),
+                     labels = c("Censored", "Cause 1", "Cause 2", "cause 3"))
+
+ggplot(df2, aes(x = time)) +
+  geom_histogram(bins = 100) +
+  facet_wrap(~ status) +
+  labs(x = "Time (months)", y = "Count")
+```
+```{r}
+tmax = max(df$time)
+tmin = min(df$time)
+# generate sequence
+times <- seq(tmin, tmax, 5)
+# removing the last time to avoid issues when evaluating in particular folds
+times <- times[seq_len(length(times))[-length(times)]]
+
+length(times)
+```
+```{r}
+df <- df[, c("x1", "x2", "x3", "time", "status")]
+```
+
+
+```{r}
+create_nested_splits(
+  df          = df,
+  time_col    = "time",
+  event_col   = "status",
+  id_col      = NULL,
+  out_dir     = "../BenchResults/SYN3",
+  outer_folds = 3,
+  inner_folds = 2,
+  seed        = 123,
+  times       = times
+)
+```
+
+```{r}
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/SYN3",
+  model_key = "csCPH",
+  grid      = NULL,
+  seed      = 123
+)
+```
+
+
+```{r}
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/SYN3",
+  model_key = "FGR",
+  grid      = NULL,
+  seed      = 123
+)
+```
+```{r}
+lambda_seq <- exp(seq(log(1), log(1e-4), length.out = 30)) 
+
+grid_list <- list(
+  lambda_seq = lambda_seq,
+  penalty = "RIDGE"
+)
+
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/SYN3",
+  model_key = "FGRP",
+  grid      = grid_list,
+  seed      = 123
+)
+```
+
+```{r}
+grid_list <- list(
+  ntree     = c(300, 600),
+  nodesize  = c(5, 15),
+  splitrule = "logrankCR"
+)
+```
+
+```{r}
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/SYN3",
+  model_key = "RSF",
+  grid      = grid_list,
+  seed      = 123
+)
+```
+```{r}
+data_root <- "../BenchResults"
+dataset   <- "SYN3"
+
+outer_folds = 3
+horizon = max(times)
+
+seed = 54
+
+
+results <- get_results(data_root = data_root, 
+                        dataset = dataset, 
+                        python_models = NULL, 
+                        r_models = list("FGR", "FGRP", "csCPH"), 
+                        outer_folds = outer_folds, 
+                        horizon =  horizon,
+                        seed = seed,
+                        cause_of_interest = 3, 
+                        sample_curves= TRUE)
+```
+

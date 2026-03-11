@@ -433,10 +433,11 @@ CalibrationPlot <- function(model_name=NULL,
   measures   <- vector("list", length=length(tau))
   graphs     <- vector("list", length=length(tau))
   #browser()
-  
+  #browser()
   # needed to calculate the O/E at horizon
+  levels <- seq_along(unique(status)) - 1
   obj <- summary(survival::survfit(
-    survival::Surv(time, factor(status, levels = c(0, 1, 2))) ~ 1,
+    survival::Surv(time, factor(status, levels = levels)) ~ 1,
     data = data), times = horizon)
   
   aj <- list("obs" = obj$pstate[, cause + 1], "se" = obj$std.err[, cause + 1])
