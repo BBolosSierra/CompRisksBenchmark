@@ -202,3 +202,7 @@ results <- get_results(data_root = data_root,
                         sample_curves= TRUE)
 ```
 
+```{r}
+results
+```
+
