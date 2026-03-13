@@ -1120,6 +1120,9 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
   meta <- mdl$info()
   has_grid <- isTRUE(meta$needs_tuning)
   
+  # if the model has importance
+  has_importance <- is.function(mdl$extract_importance)
+  
   # expand the list to list
   if (has_grid){
     grid_df <- tidyr::expand_grid(!!!grid)
@@ -1191,6 +1194,12 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
       #feature_cols <- feature_cols[!feature_cols %in% drop_cols_after_impute]
       
       cif_list <- vector("list", m_outer)
+      fit_list <- vector("list", m_outer)
+      
+      store_dir <- build_store_paths_r(out_dir, model = model_key, fold = v)
+      dir.create(store_dir, recursive = TRUE, showWarnings = FALSE)
+      
+      imprt_list <- vector("list", m_outer)
       
       for (m in seq_len(m_outer)) {
         tr_m <- outer_data[[m]]$train
@@ -1210,8 +1219,32 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
                         args    = list())
         
         cif_list[[m]] <- mdl$predict_cif(fit, x_tst, times)
+        #browser()
+        fit_list[[m]] <- fit 
+        if (has_importance) {
+          imprt_list[[m]] <- mdl$extract_importance(fit)
+        }
       }
+       
+      saveRDS(fit_list,
+              file = file.path(store_dir, "fit_cause.rds"),
+              compress = "xz")
       
+      if (has_importance) {
+        imprt_df <- do.call(rbind, lapply(seq_along(imprt_list), function(i) {
+          cbind(imputation = i, imprt_list[[i]])
+        }))
+        by_cause <- split(imprt_df, imprt_df$cause)
+        
+        invisible(lapply(names(by_cause), function(k) {
+          utils::write.csv(
+            by_cause[[k]],
+            file = file.path(store_dir, sprintf("best_coef_cause_%s.csv", k)),
+            row.names = FALSE
+          )
+        }))
+      }
+      # 
       # pool the cifs by computing mean...
       pred <- pool_cifs_mean(cif_list)
       
@@ -1309,6 +1342,9 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
             #x_tr_in <- as.matrix(tr_k[, feature_cols, drop = FALSE])
             #x_va_in <- as.matrix(va_k[, feature_cols, drop = FALSE])
             
+            # we do not want feature importance during inner cv (only outer) for rsf
+            if (isTRUE(cfg[["importance"]])) { cfg$importance <- FALSE}
+            
             fit_in <- mdl$fit(x = x_tr_in,
                               y_time  = tr_m$time,
                               y_event = tr_m$event,
@@ -1340,7 +1376,7 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
       })
       
       ### AFTER TUNNING 
-      ### Outer test fit with best hyperparameters:
+      ### Outer test fit with best hyper parameters:
       ncause <- length(causes)
       nfolds <- inner_folds
       ngrids <- length(grid_list)
@@ -1406,16 +1442,12 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
         
         
         cif_list <- vector("list", m_outer)
+        fit_list <- vector("list", m_outer)
+
+        store_dir <- build_store_paths_r(out_dir, model = model_key, fold = v)
+        dir.create(store_dir, recursive = TRUE, showWarnings = FALSE)
         
-        # if we have coefficients from fgrp
-        frgp_details <- identical(model_key, "FGRP")
-        
-        if (frgp_details) {
-          store_dir <- build_store_paths_r(out_dir,model = model_key, fold = v)
-          dir.create(store_dir, recursive = TRUE, showWarnings = FALSE)
-          fit_list  <- vector("list", m_outer)
-          coef_list <- vector("list", m_outer)
-        }
+        imprt_list <- vector("list", m_outer)
         
         for (mii in seq_len(m_outer)) {
           tr_k <- outer_data[[mii]]$train
@@ -1433,14 +1465,28 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
                            y_time  = tr_k$time,
                            y_event = tr_k$event,
                            args    = cfg_i)
-          
+          #browser()
           cif_list[[mii]] <- mdl$predict_cif(fit_i, x_new = x_tst, times = times)
           
-          # if we have coefficients from fgrp
-          if (frgp_details) {
-            fit_list[[mii]]  <- fit_i
-            coef_list[[mii]] <- extract_fgrp_coefs(fit_i, tol = 1e-8) 
+          fit_list[[mii]]  <- fit_i
+          
+          if (has_importance) {
+            imprt_list[[mii]] <- mdl$extract_importance(fit_i)
           }
+          
+          # if we have coefficients from fgrp
+          # if (frgp_details) {
+          #   #browser()
+          #   #
+          #   coef_list[[mii]] <- extract_fgrp_coefs(fit_i) 
+          # }
+          # if (rsf_details) {
+          #   #browser()
+          #   #fit_list[[mii]]  <- fit_i
+          #   coef_list[[mii]] <- extract_rsf_imp(fit_i$fits$importance)
+          # }
+          
+          
         }
         
         pred_i <- pool_cifs_mean(cif_list)
@@ -1466,22 +1512,21 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
                           sprintf("%.6f", cfg_av[paste0("cause_", kk), paste0("cfg_", best_idx[paste0("cause_", kk)])]), 
                           " cause:", kk, "\n")}
         
-        store_dir <- build_store_paths_r(out_dir,
-                                         model = model_key, fold = v)
-        if (frgp_details) {
-          saveRDS(cfg_i,
-                  file = file.path(store_dir, sprintf("best_cfg_cause_%s.rds", kk)),
-                  compress = "xz")
-          
-          saveRDS(fit_list,
-                  file = file.path(store_dir, sprintf("best_fit_cause_%s.rds", kk)),
-                  compress = "xz")
-          
-          # flat table for inspection
-          coef_df <- do.call(rbind, lapply(seq_along(coef_list), function(i) {
-            cbind(imputation = i, coef_list[[i]])
+        #store_dir <- build_store_paths_r(out_dir, model = model_key, fold = v)
+        
+        saveRDS(cfg_i,
+                file = file.path(store_dir, sprintf("best_cfg_cause_%s.rds", kk)),
+                compress = "xz")
+        
+        saveRDS(fit_list,
+                file = file.path(store_dir, sprintf("best_fit_cause_%s.rds", kk)),
+                compress = "xz")
+        
+        if (has_importance) {
+          imprt_df <- do.call(rbind, lapply(seq_along(imprt_list), function(i) {
+            cbind(imputation = i, imprt_list[[i]])
           }))
-          utils::write.csv(coef_df,
+          utils::write.csv(imprt_df,
                            file = file.path(store_dir, sprintf("best_coef_cause_%s.csv", kk)),
                            row.names = FALSE)
         }

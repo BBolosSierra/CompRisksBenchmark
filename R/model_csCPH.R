@@ -64,6 +64,26 @@ register_cr_model(
     out
   },
   
+  extract_importance = function(fit_obj) {
+    
+    res <- lapply(seq_along(fit_obj$causes), function(i) {
+
+      model_name <- sprintf("Cause %s", i)
+      fp <- fit_obj$fits[[i]]$models[[model_name]]
+      
+      beta <- fp$coefficients
+      
+      data.frame(
+        cause = fit_obj$causes[[i]],
+        col   = names(beta),
+        imprt = as.vector(beta),
+        stringsAsFactors = FALSE
+      )
+    })
+    
+    do.call(rbind, res)
+  },
+  
   info = function() list(
     name         = "Cause-specific Cox PH — riskRegression::CSC",
     supports     = "CIF",

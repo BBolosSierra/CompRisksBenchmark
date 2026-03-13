@@ -114,8 +114,30 @@ register_cr_model(
     out
   },
   
+  extract_importance = function(fit_obj) {
+    get_nm <- function(fp, p) {
+      nm <- names(fp[["coef"]])
+      if (is.null(nm)) nm <- fp[["coefnames"]]
+      if (is.null(nm)) nm <- fp[["varnames"]]
+      if (is.null(nm)) nm <- paste0("V", seq_len(p))
+      nm
+    }
+    
+    res <- lapply(seq_along(fit_obj$causes), function(i) {
+      fp   <- fit_obj$fits[[i]]$fp
+      beta <- as.vector(fp[["coef"]])
+      nm   <- get_nm(fp, length(beta))
+      
+      data.frame(cause = fit_obj$causes[[i]], col = nm, imprt = beta,
+                 stringsAsFactors = FALSE)
+    })
+    
+    do.call(rbind, res)
+  },
+  
   info = function() list(
     name = "Penalized Fine-Gray — fastcmprsk::fastCrrp (predict via predict.fcrr)",
+    extracts_importance = TRUE, 
     supports = "CIF",
     needs_tuning = TRUE,
     default_grid = function() tibble::tibble(

@@ -9,6 +9,7 @@ prepare_data <- function(df, time_col, event_col) {
   nm[nm == event_col] <- "event"
   names(df) <- nm
   
+  df$event <- as.numeric(df$event)
   # we can add this minimum value if minimum time is 0, 
   # that is to avoid some metrics not working due to 
   # requirement of min time being > 0. 
@@ -152,6 +153,145 @@ create_nested_splits <- function(df,
   invisible(TRUE)
 }
   
+create_nested_splits_with_calibration <- function(df,
+                                 time_col,
+                                 event_col,
+                                 id_col = NULL,
+                                 out_dir = NULL,
+                                 outer_folds = 5,
+                                 inner_folds = 3,
+                                 seed = 123,
+                                 times) {
+  
+  if (outer_folds < 3) stop("outer_folds must be >= 3 to have train + calibration + test.")
+  if (!dir.exists(out_dir)) dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+  
+  df <- prepare_data(df = df, time_col = time_col, event_col = event_col)
+  
+  if (!is.null(id_col)) {
+    df$row_id <- as.character(df[[id_col]])
+    df[[id_col]] <- NULL
+  } else {
+    df$row_id <- as.character(seq_len(nrow(df)))
+  }
+  
+  core_cols <- c("time", "event", "row_id")
+  feature_cols <- setdiff(names(df), core_cols)
+  
+  schema <- infer_data_types(df, feature_cols = feature_cols, core_cols = core_cols)
+  jsonlite::write_json(schema, file.path(out_dir, "data_types.json"),
+                       auto_unbox = TRUE, pretty = TRUE)
+  
+  for_python <- list(
+    version = 2,
+    outer_folds = outer_folds,
+    inner_folds = inner_folds,
+    features = feature_cols,
+    time_col = "time",
+    event_col = "event",
+    row_id = "row_id",
+    has_calibration = TRUE,
+    calibration_same_size_as_test = TRUE
+  )
+  jsonlite::write_json(for_python, file.path(out_dir, "manifest.json"),
+                       auto_unbox = TRUE, pretty = TRUE)
+  jsonlite::write_json(times, file.path(out_dir, "times.json"), auto_unbox = TRUE)
+  
+  stratified_sample <- function(dat, strata_col, n, seed) {
+    set.seed(seed)
+    strata <- dat[[strata_col]]
+    tab <- table(strata)
+    props <- as.numeric(tab) / sum(tab)
+    
+    n_per <- floor(n * props)
+    names(n_per) <- names(tab)
+    
+    frac <- (n * props) - floor(n * props)
+    rem <- n - sum(n_per)
+    if (rem > 0) {
+      ord <- order(frac, decreasing = TRUE)
+      for (i in seq_len(rem)) {
+        n_per[ord[i]] <- n_per[ord[i]] + 1
+      }
+    }
+    
+    cap <- as.integer(tab)
+    names(cap) <- names(tab)
+    
+    n_per <- pmin(n_per, cap)
+    missing <- n - sum(n_per)
+    if (missing > 0) {
+      while (missing > 0) {
+        avail <- which(n_per < cap)
+        if (length(avail) == 0) break
+        for (i in avail) {
+          if (missing == 0) break
+          n_per[i] <- n_per[i] + 1
+          missing <- missing - 1
+        }
+      }
+    }
+    
+    idx <- unlist(lapply(names(tab), function(s) {
+      rows <- which(strata == s)
+      if (n_per[[s]] <= 0) return(integer(0))
+      sample(rows, size = n_per[[s]], replace = FALSE)
+    }), use.names = FALSE)
+    
+    dat[idx, , drop = FALSE]
+  }
+  
+  set.seed(seed)
+  outer <- rsample::vfold_cv(df, v = outer_folds, strata = "event")
+  
+  for (v in seq_len(outer_folds)) {
+    split_v <- outer$splits[[v]]
+    outer_train_full <- rsample::analysis(split_v)
+    test <- rsample::assessment(split_v)
+    
+    n_cal <- nrow(test)
+    calib <- stratified_sample(outer_train_full, strata_col = "event",
+                               n = n_cal, seed = seed + 1000 + v)
+    
+    train <- outer_train_full[!(outer_train_full$row_id %in% calib$row_id), , drop = FALSE]
+    
+    out_v_dir <- file.path(out_dir, sprintf("outer_%d", v))
+    if (!dir.exists(out_v_dir)) dir.create(out_v_dir, recursive = TRUE, showWarnings = FALSE)
+    
+    # write parquet
+    arrow::write_parquet(train %>% dplyr::select(time, event, dplyr::all_of(feature_cols), row_id),
+                         file.path(out_v_dir, "train.parquet"))
+    arrow::write_parquet(calib %>% dplyr::select(time, event, dplyr::all_of(feature_cols), row_id),
+                         file.path(out_v_dir, "calibration.parquet"))
+    arrow::write_parquet(test %>% dplyr::select(time, event, dplyr::all_of(feature_cols), row_id),
+                         file.path(out_v_dir, "test.parquet"))
+    
+    set.seed(seed + v)
+    inner <- rsample::vfold_cv(train, v = inner_folds, strata = "event")
+    
+    inner_dir <- file.path(out_v_dir, "inner")
+    if (!dir.exists(inner_dir)) dir.create(inner_dir, showWarnings = FALSE)
+    
+    for (j in seq_len(inner_folds)) {
+      split_j <- inner$splits[[j]]
+      train_in <- rsample::analysis(split_j)
+      val_in <- rsample::assessment(split_j)
+      
+      fold_j_dir <- file.path(inner_dir, sprintf("fold_%d", j))
+      if (!dir.exists(fold_j_dir)) dir.create(fold_j_dir, showWarnings = FALSE)
+      
+      idx_payload <- list(
+        train_row_id = train_in[["row_id"]],
+        val_row_id   = val_in[["row_id"]]
+      )
+      jsonlite::write_json(idx_payload, file.path(fold_j_dir, "indices.json"),
+                           auto_unbox = TRUE)
+    }
+  }
+  
+  invisible(TRUE)
+}
+
 apply_data_types <- function(df, schema) {
   out <- df
   types <- schema$types
@@ -635,32 +775,84 @@ save_cif_r <- function(out_dir, cif, times, row_ids, causes) {
   arrow::write_parquet(df, file.path(out_dir, "cif.parquet"))
 }
 
-extract_fgrp_coefs <- function(fit_obj, tol = 1e-8) {
+
+plot_importance <- function(out_root,
+                            dataset,
+                            model = "FGRP",
+                            outer_folds = 5,
+                            cause = 1,
+                            top = 30,
+                            pool_imputations = c("mean", "median"),
+                            pool_folds = c("mean", "median"),
+                            save_path = NULL) {
   
-  get_nm <- function(fp, p) {
-    nm <- names(fp[["coef"]])
-    if (is.null(nm)) nm <- fp[["coefnames"]]
-    if (is.null(nm)) nm <- fp[["varnames"]]
-    if (is.null(nm)) nm <- paste0("V", seq_len(p))
-    nm
+  pool_imputations <- match.arg(pool_imputations)
+  pool_folds       <- match.arg(pool_folds)
+  
+  pool_fun1 <- if (pool_imputations == "mean") mean else median
+  pool_fun2 <- if (pool_folds == "mean") mean else median
+  
+  base <- file.path(out_root, dataset, model)
+  
+  # fold-level importance: pool imputations within each outer fold
+  fold_vals <- lapply(seq_len(outer_folds), function(v) {
+    fp <- file.path(base, sprintf("outer_%d", v), sprintf("best_coef_cause_%d.csv", cause))
+    if (!file.exists(fp)) stop("Missing: ", fp)
+    
+    df <- readr::read_csv(fp, show_col_types = FALSE)
+    
+    req <- c("imputation", "cause", "col", "imprt")
+    miss <- setdiff(req, names(df))
+    if (length(miss)) stop("Missing columns in ", fp, ": ", paste(miss, collapse = ", "))
+    
+    df %>%
+      mutate(
+        cause = as.integer(cause),
+        col   = as.character(col),
+        imprt   = as.numeric(imprt)
+      ) %>%
+      filter(cause == as.integer(cause)) %>%
+      group_by(col) %>%
+      summarise(imp_fold = pool_fun1(imprt, na.rm = TRUE), .groups = "drop") %>%
+      mutate(fold = v)
+  }) %>% bind_rows()
+ 
+  # fill features missing in some folds with 0
+  fold_vals <- fold_vals %>%
+    tidyr::complete(col, fold = seq_len(outer_folds), fill = list(imp_fold = 0))
+  #  summary across folds
+  summ <- fold_vals %>%
+    group_by(col) %>%
+    summarise(
+      center = pool_fun2(imp_fold, na.rm = TRUE),
+      sd     = stats::sd(imp_fold),
+      .groups = "drop"
+    ) %>%
+    mutate(abs_center = abs(center)) %>%
+    arrange(desc(abs_center)) %>%
+    dplyr::slice_head(n = top)
+  
+  p <- ggplot(summ, aes(x = reorder(col, abs_center), y = center)) +
+    geom_col() +
+    geom_errorbar(aes(ymin = center - sd, ymax = center + sd), width = 0.25) +
+    coord_flip() +
+    theme_bw() +
+    labs(
+      x = NULL,
+      y = paste0("pooled importance (", pool_folds, " across folds) \u00B1 SD"),
+      title = paste0(model, " cause ", cause,
+                     " | within-fold pooling over imputations: ", pool_imputations)
+    )
+  
+  if (!is.null(save_path)) {
+    ggsave(save_path, p, width = 10, height = max(4, 0.25 * nrow(summ)), dpi = 200)
   }
   
-  res <- lapply(seq_along(fit_obj$causes), function(i) {
-    fp   <- fit_obj$fits[[i]]$fp
-    beta <- as.vector(fp[["coef"]])
-    nm   <- get_nm(fp, length(beta))
-    
-    data.frame(
-      cause = fit_obj$causes[[i]],
-      term  = nm,
-      beta  = beta,
-      kept  = abs(beta) > tol,
-      stringsAsFactors = FALSE
-    )
-  })
-  
-  do.call(rbind, res)
+  print(p)
+  invisible(list(summary = summ, fold_values = fold_vals, plot = p))
 }
+
+
 
 summarize_out_of_sample <- function(results, num_causes, times) {
   tab <- list()

@@ -35,14 +35,19 @@ register_cr_model(
     covars <- setdiff(names(dat), c("time","event"))
     f_full <- stats::reformulate(covars, response = NULL)
     f_full <- update(f_full, Surv(time, event) ~ .)
+    #browser()
+    
+    # These do not work... since they are not yet linked to predict_cif
+    #na.action     <- if (!is.null(args$na.action)) args$na.action else "na.impute"
+    #nimpute       <- if (!is.null(args$nimpute)) args$nimpute  else 1
 
     fits <- randomForestSRC::rfsrc(formula = f_full, 
-                          data      = dat,
-                          ntree     = ntree,
-                          mtry      = mtry,
-                          nodesize  = nodesize,
-                          splitrule = splitrule, 
-                          na.action = "na.impute")
+                          data       = dat,
+                          ntree      = ntree,
+                          mtry       = mtry,
+                          nodesize   = nodesize,
+                          splitrule  = splitrule, 
+                          na.action  = "na.impute")
     
     train_times <- fits$time.interest
     structure(list(causes = causes, fits = fits), class = c("cr_model_rsf","cr_model"))
@@ -79,10 +84,55 @@ register_cr_model(
     out 
   },
   
+  # extract_importance = function(fit_obj) {
+  # 
+  #   imprt <- fit_obj$fit$importance
+  #   if (is.null(imprt)) return(NULL)
+  #   
+  #   imprt <- as.matrix(imprt) 
+  #   cols <- rownames(imprt)
+  #   if (is.null(cols)) cols <- paste0("V", seq_len(nrow(imprt)))
+  #   
+  #   causes <- colnames(imprt)
+  #   causes <- suppressWarnings(as.integer(sub("^event\\.", "", causes)))
+  #   
+  #   res <- lapply(seq_len(ncol(imprt)), function(j) {
+  #     data.frame(
+  #       cause = causes[[j]],
+  #       col   = cols,
+  #       imp   = as.numeric(imprt[, j]),
+  #       stringsAsFactors = FALSE
+  #     )
+  #   })
+  #   
+  #   do.call(rbind, res)
+  # }
+  
+  extract_importance <- function(fit_obj) {
+    vi <- randomForestSRC::vimp(fit_obj$fit)   # permutation VIMP post-fit
+    m  <- as.matrix(vi$importance)             # rows=features, cols=event.1,event.2,...
+    
+    feats <- rownames(m); if (is.null(feats)) feats <- fit_obj$x_cols
+    causes <- suppressWarnings(as.integer(sub("^event\\.", "", colnames(m))))
+    if (anyNA(causes)) causes <- colnames(m)
+    
+    do.call(rbind, lapply(seq_len(ncol(m)), function(j) {
+      data.frame(
+        cause = causes[[j]],
+        col   = feats,
+        imprt = as.numeric(m[, j]),
+        stringsAsFactors = FALSE
+      )
+    }))
+  },
+  
   info = function() list(
     name = "Random Survival Forest (CR) — randomForestSRC::rfsrc",
     supports = "CIF",
     needs_tuning = TRUE,
+    extracts_importance = TRUE,
+    imputation = "na.impute",
+    nimpute = 1, 
     default_grid = function() {
       tibble::tibble(
         ntree    = 500L,

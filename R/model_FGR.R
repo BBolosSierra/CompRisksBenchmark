@@ -11,6 +11,7 @@ register_cr_model(
   ## First action is to fit the model
   fit = function(x, y_time, y_event, args = list()) {
     x <- as.data.frame(x)
+    x_cols <- names(x) 
     y_time <- as.numeric(y_time)
     # causes
     y_event = as.integer(as.character(y_event))
@@ -26,11 +27,14 @@ register_cr_model(
     f_full <- update(f_full, prodlim::Hist(time, event) ~ .)
     
     fits <- lapply(causes, function(k) {
-      riskRegression::FGR(f_full, 
-                          data = dat,
-                          cause = k)
+      fp <- riskRegression::FGR(f_full, data = dat, cause = k)
+      list(fp = fp)
     })
-    structure(list(causes = causes, fits = fits), class = c("cr_model_fgr","cr_model"))
+    
+    structure(
+      list(causes = causes, fits = fits, x_cols = x_cols),
+      class = c("cr_model_fgr","cr_model")
+    )
   },
   
   ## Second action is to predict the CIF
@@ -44,7 +48,7 @@ register_cr_model(
     out <- array(0, dim = c(n, K, Tm))
     
     for (j in seq_len(K)) {
-      pj <- riskRegression::predictRisk(fit_obj$fits[[j]], 
+      pj <- riskRegression::predictRisk(fit_obj$fits[[j]]$fp, 
                                         newdata = x_new,
                                         times = times)
       #browser()
@@ -53,10 +57,32 @@ register_cr_model(
     # cifs
     out 
   },
+  
+  extract_importance = function(fit_obj) {
+    
+    res <- lapply(seq_along(fit_obj$causes), function(i) {
+      fp <- fit_obj$fits[[i]]$fp$crrFit
+      
+      beta <- fp[["coef"]]
+      if (is.null(beta)) beta <- tryCatch(stats::coef(fp), error = function(e) NULL)
+      #beta <- as.vector(beta)
+      
+      data.frame(
+        cause = fit_obj$causes[[i]],
+        col   = names(beta),
+        imprt = as.vector(beta),
+        stringsAsFactors = FALSE
+      )
+    })
+    
+    do.call(rbind, res)
+  },
+  
   ## Third some info
   info = function() list(
     name = "Fine-Gray (riskRegression::FGR)",
     supports = "CIF",
+    extracts_importance = TRUE, 
     # FGR does not need tunning or grid
     needs_tuning = FALSE,
     default_grid = function() tibble::tibble()
