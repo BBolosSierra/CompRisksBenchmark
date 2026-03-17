@@ -117,6 +117,31 @@ nested_cv_from_bench(
 )
 ```
 
+
+
+```{r}
+
+```
+
+
+
+```{r}
+
+shap_fold1_cause1 <- run_cifshap(
+  out_dir      = "../BenchResults/HD",
+  model_key    = "RSF",
+  fold         = 1,
+  cause        = 1,
+  outer_data   = outer_folds[[1]],
+  feature_cols = feature_cols,
+  times        = c(6.003, 15.003, 24.003),
+  bg_size      = 50,
+  n_explain    = 25,
+  nsamples     = 100,
+  seed         = 123
+)
+```
+
 Run the Fine and grey model 
 
 ```{r}
@@ -179,9 +204,155 @@ nested_cv_from_bench(
   out_dir   = "../BenchResults/HD",
   model_key = "RSF",
   grid      = grid_list,
-  seed      = 123
+  seed      = 123,
 )
 ```
+
+```{r}
+nested_posthoc_explainability(
+  out_dir = "../BenchResults/HD",
+  model_key = "RSF",
+  do_importance = TRUE,
+  do_cifshap_t = TRUE,
+  cause = 1,
+  cifshap_times = times,
+  cifshap_bg_size = 50,
+  cifshap_n_explain = 25,
+  cifshap_nsamples = 100,
+  seed = 123
+)
+```
+
+
+
+
+```{r}
+plot_best_shap_cause <- function(
+  shap_file,
+  top_n = 10,
+  pooled = TRUE
+) {
+  shap_list <- readRDS(shap_file)
+
+  if (!is.list(shap_list) || length(shap_list) == 0) {
+    stop("shap_file does not contain a non-empty SHAP list.")
+  }
+
+  # keep only non-null entries
+  shap_list <- Filter(Negate(is.null), shap_list)
+  if (length(shap_list) == 0) {
+    stop("All SHAP entries are NULL.")
+  }
+
+  # assume same feature names / times across imputations
+  feature_names <- shap_list[[1]]$feature_names
+  times <- as.numeric(shap_list[[1]]$times)
+
+  # stack shap arrays across imputations
+  # each shap_values: n_explain x p x T
+  arrs <- lapply(shap_list, function(z) z$shap_values)
+
+  # basic checks
+  dims0 <- dim(arrs[[1]])
+  ok <- vapply(arrs, function(a) identical(dim(a), dims0), logical(1))
+  if (!all(ok)) {
+    stop("SHAP arrays do not all have the same dimensions across imputations.")
+  }
+
+  # pool by mean across imputations if requested
+  if (pooled) {
+    shap_arr <- array(
+      unlist(arrs),
+      dim = c(dims0[1], dims0[2], dims0[3], length(arrs))
+    )
+    shap_vals <- apply(shap_arr, c(1, 2, 3), mean, na.rm = TRUE)
+  } else {
+    shap_vals <- arrs[[1]]
+  }
+
+  # mean absolute SHAP over individuals: p x T
+  mean_abs <- apply(abs(shap_vals), c(2, 3), mean, na.rm = TRUE)
+
+  # make sure matrix shape is preserved if T=1
+  if (is.null(dim(mean_abs))) {
+    mean_abs <- matrix(mean_abs, ncol = 1)
+  }
+
+  rownames(mean_abs) <- feature_names
+  colnames(mean_abs) <- as.character(times)
+
+  # integrated importance if multiple times, otherwise just the single-time mean abs SHAP
+  if (length(times) > 1) {
+    integrated <- apply(mean_abs, 1, function(z) {
+      sum(diff(times) * (head(z, -1) + tail(z, -1)) / 2)
+    })
+  } else {
+    integrated <- mean_abs[, 1]
+  }
+
+  ord <- order(integrated, decreasing = TRUE)
+  keep <- ord[seq_len(min(top_n, length(ord)))]
+
+  mean_abs_top <- mean_abs[keep, , drop = FALSE]
+  integrated_top <- integrated[keep]
+
+  if (length(times) > 1) {
+    matplot(
+      x = times,
+      y = t(mean_abs_top),
+      type = "l",
+      lty = 1,
+      lwd = 2,
+      xlab = "Time",
+      ylab = "Mean |SHAP|",
+      main = "SHAP across time"
+    )
+    legend(
+      "topright",
+      legend = rownames(mean_abs_top),
+      col = seq_len(nrow(mean_abs_top)),
+      lty = 1,
+      lwd = 2,
+      cex = 0.8
+    )
+  } else {
+    op <- par(mar = c(5, 10, 4, 2))
+    barplot(
+      rev(integrated_top),
+      horiz = TRUE,
+      las = 1,
+      names.arg = rev(names(integrated_top)),
+      xlab = "Mean |SHAP|",
+      main = paste0("SHAP at time = ", times[1])
+    )
+    par(op)
+  }
+
+  invisible(list(
+    shap_values = shap_vals,
+    mean_abs = mean_abs,
+    integrated = integrated
+  ))
+}
+
+plot_best_shap_cause(
+  shap_file = "../BenchResults/HD/RSF/outer_1/best_shap_cause_1.rds",
+  top_n = 10
+)
+```
+```{r}
+plot_importance(
+  out_root = "../BenchResults",
+  dataset  = "HD",
+  model    = "RSF",
+  outer_folds = 5,
+  cause = 1,
+  top = 10,
+  pool_imputations = "mean",
+  pool_folds = "median",
+)
+```
+
 ```{r}
 data_root <- "../BenchResults"
 dataset   <- "HD"
@@ -191,8 +362,6 @@ outer_folds = 5
 
 seed = 54
 horizon = 6.003
-
-
 
 
 results <- get_results(data_root = data_root, 
@@ -427,8 +596,9 @@ print(plotUtility)
 ```
 
 
+
 ```{r}
-tab <- summarize_out_of_sample(res, num_causes = 2, times)
+tab <- summarize_out_of_sample(results$res, num_causes = 2, times)
 
 agg <- aggregate_out_of_sample(tab, metrics = c("bs","ibs","auc","cidx_pec","cidx_survM","ICI","E50","E90","RSB", "Emax"))
 
@@ -456,13 +626,18 @@ b_long <- cbind(
 b_long[(b_long["time"] == tail(times, 1) & b_long["cause"] == 1),]
 
 ```
-
+121	csCPH	1	30.003	0.1983358	0.1959347	0.007800084	0.9916791	0.1923891	0.2102695
+122	DeepHit	1	30.003	0.2095365	0.2071666	0.005401560	1.0476823	0.2046300	0.2164539
+123	DeSurv	1	30.003	0.2005224	0.2028213	0.006690620	1.0026118	0.1914778	0.2067080
+124	FGR	1	30.003	0.1977166	0.1955084	0.007176021	0.9885831	0.1923682	0.2086732
+125	FGRP	1	30.003	0.1955079	0.1932352	0.004000834	0.9775394	0.1930152	0.2016790
+126	RSF	1	30.003	0.1984928	0.1965390	0.004986222	0.9924638	0.1951892	0.2062980
 ```{r}
 times
 ```
 
 ```{r}
-tab <- summarize_out_of_sample(res_rmlt, num_causes = 2, times = max(times))
+tab <- summarize_out_of_sample(results$res_rmlt, num_causes = 2, times = max(times))
 
 agg <- aggregate_out_of_sample(tab, metrics = c("cidx_pec"))
 
@@ -480,7 +655,13 @@ a_long <- cbind(
 
 a_long[a_long["cause"] == 1,]
 ```
-	
+	1	csCPH	1	30.003	0.5812438	0.5954075	0.04191694	2.906219	0.5211337	0.6163264
+2	DeepHit	1	30.003	0.5575948	0.5453234	0.04030151	2.787974	0.5094057	0.6053220
+3	DeSurv	1	30.003	0.5732955	0.5647885	0.04881958	2.866478	0.5149334	0.6389984
+4	FGR	1	30.003	0.5812442	0.5964513	0.04252205	2.906221	0.5206476	0.6169139
+5	FGRP	1	30.003	0.5800800	0.5848061	0.04030796	2.900400	0.5201639	0.6134221
+6	RSF	1	30.003	0.5672441	0.5747581	0.03443862	2.836221	0.5150163	0.5973252
+
 
 ### save tables
 

@@ -1349,7 +1349,7 @@ get_results <- function(data_root,
     horizon_idx <- which.min(abs(times - horizon))
     horizon <- times[horizon_idx] 
     #horizon_idx <- match(horizon, times)
-
+    #browser()
     plotFrame <- CalibrationPlot(model_name = model,
                                  predictions = cause1[, horizon_idx],
                                  data = all_test_folds,
@@ -1397,4 +1397,68 @@ get_results <- function(data_root,
        res = res, 
        res_rmlt = res_rmlt, 
        oes = oes)
+}
+
+
+
+extract_cifshap_t_kernel <- function(mdl, fit_obj,
+                                     x_background, x_explain, times,
+                                     cause_of_interest,
+                                     nsamples = 100, seed = 1) {
+  set.seed(seed)
+  
+  x_background <- as.data.frame(x_background)
+  x_explain <- as.data.frame(x_explain)
+  times <- as.numeric(times)
+  
+  p <- ncol(x_explain)
+  n_explain <- nrow(x_explain)
+  Tm <- length(times)
+  
+  feat_names <- colnames(x_explain)
+  if (is.null(feat_names)) feat_names <- paste0("V", seq_len(p))
+  
+  cause_idx <- match(as.integer(cause_of_interest), fit_obj$causes)
+  if (is.na(cause_idx)) {
+    stop("cause_of_interest not found in fit_obj$causes")
+  }
+  
+  shap_values <- array(NA_real_, dim = c(n_explain, p, Tm))
+  dimnames(shap_values) <- list(NULL, feat_names, as.character(times))
+  expected_values <- rep(NA_real_, Tm)
+  
+  for (tt in seq_along(times)) {
+    t0 <- times[tt]
+    
+    pred_fun <- function(object, newdata, ...) {
+      pred <- mdl$predict_cif(fit_obj, newdata, times = t0)
+      as.numeric(pred[, cause_idx, 1])
+    }
+    
+    ks <- kernelshap::kernelshap(
+      object = NULL,
+      X = x_explain,
+      bg_X = x_background,
+      pred_fun = pred_fun,
+      nsamples = nsamples
+    )
+    
+    shap_values[, , tt] <- as.matrix(ks$S)
+    expected_values[tt] <- as.numeric(ks$baseline)
+  }
+  
+  mean_abs <- apply(abs(shap_values), c(2, 3), mean, na.rm = TRUE)
+  
+  integrated <- apply(mean_abs, 1, function(z) {
+    sum(diff(times) * (head(z, -1) + tail(z, -1)) / 2)
+  })
+  
+  list(
+    shap_values = shap_values,
+    expected_values = expected_values,
+    times = times,
+    cause_of_interest = cause_of_interest,
+    feature_names = feat_names,
+    integrated_importance = integrated
+  )
 }
