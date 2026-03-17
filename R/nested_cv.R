@@ -1106,14 +1106,6 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
   
   dots <- list(...)
 
-  # do_importance <- if (!is.null(dots$do_importance)) dots$do_importance else FALSE
-  # do_cifshap_t <- if (!is.null(dots$do_cifshap_t)) dots$do_cifshap_t else FALSE
-  # cifshap_times <- if (!is.null(dots$cifshap_times)) dots$cifshap_times else NULL
-  # cifshap_n_times <- if (!is.null(dots$cifshap_n_times)) dots$cifshap_n_times else 5
-  # cifshap_bg_size <- if (!is.null(dots$cifshap_bg_size)) dots$cifshap_bg_size else 50
-  # cifshap_n_explain <- if (!is.null(dots$cifshap_n_explain)) dots$cifshap_n_explain else 25
-  # cifshap_nsamples <- if (!is.null(dots$cifshap_nsamples)) dots$cifshap_nsamples else 100
-
   # RSF specfic
   na.action <- if (!is.null(dots$na.action)) dots$na.action else "na.impute"
   nimpute   <- if (!is.null(dots$nimpute)) dots$nimpute else 1
@@ -1133,11 +1125,7 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
   mdl  <- get_cr_model(model_key)
   meta <- mdl$info()
   has_grid <- isTRUE(meta$needs_tuning)
-  
-  # if the model has importance
-  #has_importance <- is.function(mdl$extract_importance)
-  #has_cifshap_t <- is.function(mdl$extract_cifshap_t)
-  
+
   # expand the list to list
   if (has_grid){
     grid_df <- tidyr::expand_grid(!!!grid)
@@ -1148,8 +1136,6 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
       cat("Model:", meta$name, "\n")
       cat("Outer folds:", outer_folds, " | Inner folds:", inner_folds, "\n")
       cat("Has tuning:", has_grid, " | #grid cfgs:", length(grid_list), "\n")
-      #cat("Has importance:", has_importance, "\n")
-      #cat("Has SHAP(t):", has_cifshap_t, "\n")
     }
     # No tunning
   } else {
@@ -1215,16 +1201,7 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
       
       store_dir <- build_store_paths_r(out_dir, model = model_key, fold = v)
       dir.create(store_dir, recursive = TRUE, showWarnings = FALSE)
-      
-      # imprt_list <- vector("list", m_outer)
-      # shap_list <- vector("list", m_outer)
-      # if (is.null(cifshap_times)) {
-      #   times_shap <- times[
-      #     unique(round(seq(1, length(times), length.out = min(cifshap_n_times, length(times)))))
-      #   ]
-      # } else {
-      #   times_shap <- as.numeric(cifshap_times)
-      # }
+
       
       for (m in seq_len(m_outer)) {
         tr_m <- outer_data[[m]]$train
@@ -1244,70 +1221,13 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
                         args    = list())
         
         cif_list[[m]] <- mdl$predict_cif(fit, x_tst, times)
-        #browser()
+        
         fit_list[[m]] <- fit 
-        
-        
-        # if (has_importance & do_importance) {
-        #   imprt_list[[m]] <- mdl$extract_importance(fit)
-        # }
-        # if (has_cifshap_t & do_cifshap_t) {
-        #   x_bg <- x_tr_full
-        #   if (nrow(x_bg) > 50) {
-        #     set.seed(seed + 10000L + v * 100L + m)
-        #     x_bg <- x_bg[sample(seq_len(nrow(x_bg)), 50), , drop = FALSE]
-        #   }
-        #   
-        #   x_exp <- x_tst
-        #   if (nrow(x_exp) > 25) {
-        #     set.seed(seed + 20000L + v * 100L + m)
-        #     idx_exp <- sample(seq_len(nrow(x_exp)), 25)
-        #     x_exp <- x_exp[idx_exp, , drop = FALSE]
-        #     te_id_exp <- rownames(te_m)[idx_exp]
-        #   } else {
-        #     te_id_exp <- rownames(te_m)
-        #   }
-        # 
-        #   shap_list[[m]] <- mdl$extract_cifshap_t(
-        #     fit_obj = fit,
-        #     x_background = x_bg,
-        #     x_explain = x_exp,
-        #     times = times_shap,
-        #     cause_of_interest = cause_of_interest,
-        #     nsamples = 100,
-        #     seed = seed + 30000L + v * 100L + m
-        #   )
-        #   
-        #   shap_list[[m]]$row_ids <- te_id_exp
-        #   shap_list[[m]]$imputation <- m
-        # }
       }
        
       saveRDS(fit_list,
               file = file.path(store_dir, "fit_cause.rds"),
               compress = "xz")
-      
-      # if (has_importance & do_importance) {
-      #   imprt_df <- do.call(rbind, lapply(seq_along(imprt_list), function(i) {
-      #     cbind(imputation = i, imprt_list[[i]])
-      #   }))
-      #   by_cause <- split(imprt_df, imprt_df$cause)
-      #   
-      #   invisible(lapply(names(by_cause), function(k) {
-      #     utils::write.csv(
-      #       by_cause[[k]],
-      #       file = file.path(store_dir, sprintf("best_coef_cause_%s.csv", k)),
-      #       row.names = FALSE
-      #     )
-      #   }))
-      # }
-      # if (has_cifshap_t & do_cifshap_t) {
-      #   saveRDS(
-      #     shap_list,
-      #     file = file.path(store_dir, "best_shap_cause.rds"),
-      #     compress = "xz"
-      #   )
-      # }
   
       # pool the cifs by computing mean...
       pred <- pool_cifs_mean(cif_list)
@@ -1484,15 +1404,6 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
       pred <- array(NA_real_, dim = c(nrow(test), ncause, length(times)))
       pred1 <- array(NA_real_, dim = c(nrow(test), ncause, length(times)))
       pred2 <- array(NA_real_, dim = c(nrow(test), ncause, length(times)))
-    
-
-      # if (is.null(cifshap_times)) {
-      #   times_shap <- times[
-      #     unique(round(seq(1, length(times), length.out = min(cifshap_n_times, length(times)))))
-      #   ]
-      # } else {
-      #   times_shap <- as.numeric(cifshap_times)
-      # }
       
       # refit with the outer train and predict on the outer test with the best config 
       # the best config may vary per cause...
@@ -1547,52 +1458,6 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
           
           fit_list[[mii]]  <- fit_i
           
-          # if (has_importance & do_importance) {
-          #   imprt_list[[mii]] <- mdl$extract_importance(fit_i)
-          # }
-          
-          # if we have coefficients from fgrp
-          # if (frgp_details) {
-          #   #browser()
-          #   #
-          #   coef_list[[mii]] <- extract_fgrp_coefs(fit_i) 
-          # }
-          # if (rsf_details) {
-          #   #browser()
-          #   #fit_list[[mii]]  <- fit_i
-          #   coef_list[[mii]] <- extract_rsf_imp(fit_i$fits$importance)
-          # }
-          # if (has_cifshap_t & do_cifshap_t) {
-          #   x_bg <- x_tr_full
-          #   if (nrow(x_bg) > cifshap_bg_size) {
-          #     set.seed(seed + 10000L + v * 100L + ci * 10L + mii)
-          #     x_bg <- x_bg[sample(seq_len(nrow(x_bg)), cifshap_bg_size), , drop = FALSE]
-          #   }
-          #   
-          #   x_exp <- x_tst
-          #   if (nrow(x_exp) > cifshap_n_explain) {
-          #     set.seed(seed + 20000L + v * 100L + ci * 10L + mii)
-          #     idx_exp <- sample(seq_len(nrow(x_exp)), cifshap_n_explain)
-          #     x_exp <- x_exp[idx_exp, , drop = FALSE]
-          #     te_id_exp <- rownames(te_k)[idx_exp]
-          #   } else {
-          #     te_id_exp <- rownames(te_k)
-          #   }
-          #   
-          #   shap_list[[mii]] <- mdl$extract_cifshap_t(
-          #     fit_obj = fit_i,
-          #     x_background = x_bg,
-          #     x_explain = x_exp,
-          #     times = times_shap,
-          #     cause_of_interest = kk,
-          #     nsamples = cifshap_nsamples,
-          #     seed = seed + 30000L + v * 100L + ci * 10L + mii
-          #   )
-          #   
-          #   shap_list[[mii]]$row_ids <- te_id_exp
-          #   shap_list[[mii]]$imputation <- mii
-          # }
-          
         }
         
         pred_i <- pool_cifs_mean(cif_list)
@@ -1618,8 +1483,6 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
                           sprintf("%.6f", cfg_av[paste0("cause_", kk), paste0("cfg_", best_idx[paste0("cause_", kk)])]), 
                           " cause:", kk, "\n")}
         
-        #store_dir <- build_store_paths_r(out_dir, model = model_key, fold = v)
-        
         saveRDS(cfg_i,
                 file = file.path(store_dir, sprintf("best_cfg_cause_%s.rds", kk)),
                 compress = "xz")
@@ -1627,22 +1490,7 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
         saveRDS(fit_list,
                 file = file.path(store_dir, sprintf("best_fit_cause_%s.rds", kk)),
                 compress = "xz")
-        
-        # if (has_importance & do_importance) {
-        #   imprt_df <- do.call(rbind, lapply(seq_along(imprt_list), function(i) {
-        #     cbind(imputation = i, imprt_list[[i]])
-        #   }))
-        #   utils::write.csv(imprt_df,
-        #                    file = file.path(store_dir, sprintf("best_coef_cause_%s.csv", kk)),
-        #                    row.names = FALSE)
-        # }
-        # if (has_cifshap_t & do_cifshap_t) {
-        #   saveRDS(
-        #     shap_list,
-        #     file = file.path(store_dir, sprintf("best_shap_cause_%s.rds", kk)),
-        #     compress = "xz"
-        #   )
-        # }
+  
       }
       # save cifs
       store_dir <- build_store_paths_r(out_dir,

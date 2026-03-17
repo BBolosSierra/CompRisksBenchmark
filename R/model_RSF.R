@@ -3,12 +3,14 @@ if (!requireNamespace("randomForestSRC", quietly = TRUE))
   stop("Please install 'randomForestSRC'.")
 if (!requireNamespace("survival", quietly = TRUE))
   stop("Please install 'survival'.")
+if (!requireNamespace("kernelshap", quietly = TRUE))
+  stop("Please install 'kernelshap'.")
 
 register_cr_model(
   key = "RSF",
   
   ## First action is to fit the model
-  fit = function(x, y_time, y_event, args = list()) {
+  fit = function(x, y_time, y_event, args = list(), ...) {
     x <- as.data.frame(x)
     y_time <- as.numeric(y_time)
     # causes
@@ -31,6 +33,10 @@ register_cr_model(
     # time constrain, shall we use times here? or later?
     #ntime     <- if (!is.null(args$ntime)) args$ntime else 150
     
+    dots <- list(...)
+    na.action <- if (!is.null(dots$na.action)) dots$na.action else "na.impute"
+    nimpute   <- if (!is.null(dots$nimpute)) dots$nimpute else 1
+    
     ## build the formula for correct fit
     covars <- setdiff(names(dat), c("time","event"))
     f_full <- stats::reformulate(covars, response = NULL)
@@ -47,19 +53,23 @@ register_cr_model(
                           mtry       = mtry,
                           nodesize   = nodesize,
                           splitrule  = splitrule, 
-                          na.action  = "na.impute")
+                          na.action  = na.action, 
+                          nimpute    = nimpute)
     
     train_times <- fits$time.interest
     structure(list(causes = causes, fits = fits), class = c("cr_model_rsf","cr_model"))
   },
   
   ## Second action is to predict the CIF
-  predict_cif = function(fit_obj, x_new, times) {
+  predict_cif = function(fit_obj, x_new, times, ...) {
+    
+    dots <- list(...)
+    na.action <- if (!is.null(dots$na.action)) dots$na.action else "na.impute"
     
     x_new <- as.data.frame(x_new)
     times <- as.numeric(times)
     # get preedictions
-    pr <- randomForestSRC::predict.rfsrc(fit_obj$fit, newdata = x_new,  na.action = "na.impute")
+    pr <- randomForestSRC::predict.rfsrc(fit_obj$fits, newdata = x_new,  na.action = na.action)
     train_t <- pr$time.interest
     n <- nrow(x_new)
     K <- length(fit_obj$causes)
@@ -109,8 +119,8 @@ register_cr_model(
   # }
   
   extract_importance <- function(fit_obj) {
-    vi <- randomForestSRC::vimp(fit_obj$fit)   # permutation VIMP post-fit
-    m  <- as.matrix(vi$importance)             # rows=features, cols=event.1,event.2,...
+    vi <- randomForestSRC::vimp(fit_obj$fit) # permutation VIMP post-fit
+    m  <- as.matrix(vi$importance)# rows=features, cols=event.1,event.2,...
     
     feats <- rownames(m); if (is.null(feats)) feats <- fit_obj$x_cols
     causes <- suppressWarnings(as.integer(sub("^event\\.", "", colnames(m))))
@@ -125,12 +135,26 @@ register_cr_model(
       )
     }))
   },
+  extract_cifshap_t = function(fit_obj, x_background, x_explain, times,
+                               cause_of_interest, nsamples = 100, seed = 1) {
+    extract_cifshap_t_kernel(
+      mdl = get_cr_model("RSF"),
+      fit_obj = fit_obj,
+      x_background = x_background,
+      x_explain = x_explain,
+      times = times,
+      cause_of_interest = cause_of_interest,
+      nsamples = nsamples,
+      seed = seed
+    )
+  },
   
   info = function() list(
     name = "Random Survival Forest (CR) — randomForestSRC::rfsrc",
     supports = "CIF",
     needs_tuning = TRUE,
     extracts_importance = TRUE,
+    extracts_cifshap_t = TRUE,
     imputation = "na.impute",
     nimpute = 1, 
     default_grid = function() {
