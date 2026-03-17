@@ -209,7 +209,7 @@ nested_cv_from_bench(
 ```
 
 ```{r}
-nested_posthoc_explainability(
+nested_posthoc_interpretability(
   out_dir = "../BenchResults/HD",
   model_key = "RSF",
   do_importance = TRUE,

@@ -110,6 +110,19 @@ nested_cv_from_bench(
 )
 ```
 
+```{r}
+plot_importance(
+  out_root = "../BenchResults",
+  dataset  = "METABRIC",
+  model    = "csCPH",
+  outer_folds = 5,
+  cause = 1,
+  top = 10,
+  pool_imputations = "mean",
+  pool_folds = "median",
+)
+```
+
 Run the Fine and grey model 
 
 ```{r}
@@ -124,6 +137,18 @@ nested_cv_from_bench(
   model_key = "FGR",
   grid      = NULL,
   seed      = 123
+)
+```
+```{r}
+plot_importance(
+  out_root = "../BenchResults",
+  dataset  = "METABRIC",
+  model    = "FGR",
+  outer_folds = 5,
+  cause = 1,
+  top = 10,
+  pool_imputations = "mean",
+  pool_folds = "median",
 )
 ```
 
@@ -150,6 +175,47 @@ nested_cv_from_bench(
   seed      = 123
 )
 ```
+
+```{r}
+grid_list <- list(
+  ntree     = c(300, 600),
+  nodesize  = c(5, 15),
+  splitrule = "logrankCR"
+)
+
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/METABRIC",
+  model_key = "RSF",
+  grid      = grid_list,
+  seed      = 123, 
+)
+```
+```{r}
+plot_importance(
+  out_root = "../BenchResults",
+  dataset  = "METABRIC",
+  model    = "FGRP",
+  outer_folds = 5,
+  cause = 1,
+  top = 10,
+  pool_imputations = "mean",
+  pool_folds = "median",
+)
+```
+
+```{r}
+plot_importance(
+  out_root = "../BenchResults",
+  dataset  = "METABRIC",
+  model    = "RSF",
+  outer_folds = 5,
+  cause = 1,
+  top = 10,
+  pool_imputations = "mean",
+  pool_folds = "median",
+)
+```
+
 
 Run BART
 
@@ -216,29 +282,6 @@ cif_pred <- matrix(bart1$cif.test.mean, nrow = nrow(test1), byrow = TRUE)
 ```
 
 
-Run RSF
-
-```{r}
-mdl <- get_cr_model("RSF")
-mdl$info()
-```
-
-```{r}
-grid_list <- list(
-  ntree     = c(300, 600),
-  nodesize  = c(5, 15),
-  splitrule = "logrankCR"
-)
-```
-
-```{r}
-nested_cv_from_bench(
-  out_dir   = "../BenchResults/METABRIC",
-  model_key = "RSF",
-  grid      = grid_list,
-  seed      = 123
-)
-```
 
 ```{r}
 # double check that we have indeed the same patients
@@ -396,7 +439,7 @@ times
 
 
 ```{r}
-tab <- summarize_out_of_sample(res_rmlt, num_causes = 2, times = max(times))
+tab <- summarize_out_of_sample(results$res_rmlt, num_causes = 2, times = max(times))
 
 agg <- aggregate_out_of_sample(tab, metrics = c("cidx_pec"))
 
