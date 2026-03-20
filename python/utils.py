@@ -52,7 +52,7 @@ def _scale_mixed(X_tr, X_te):
     Xs_tr[:, ~bin_mask] = scaler.transform(X_tr[:, ~bin_mask]).astype(np.float32)
     Xs_te[:, ~bin_mask] = scaler.transform(X_te[:, ~bin_mask]).astype(np.float32)
 
-    return Xs_tr, Xs_te, scaler
+    return Xs_tr, Xs_te, scaler, bin_mask
 
 def load_manifest_times(data_dir: Path):
     man = json.loads((data_dir / "manifest.json").read_text())
@@ -291,7 +291,7 @@ def _inner_fold_dirs(outer_fold_dir: Path):
     return [p for p in sorted(inner_root.iterdir()) if p.is_dir() and p.name.startswith("fold_")]
 
 
-def _export_predictions(out_dir, cif, te_idx, t_te, e_te, times_abs, causes, meta):
+def _export_predictions(out_dir, cif, te_idx, t_te, e_te, times_abs, causes, meta, cause_of_interest):
     N, T, K = cif.shape
  
     ii = np.repeat(np.arange(N), T * K)
@@ -319,10 +319,92 @@ def _export_predictions(out_dir, cif, te_idx, t_te, e_te, times_abs, causes, met
     })
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    df_cif.to_parquet(out_dir / "cif.parquet", index=False)
-    df_out.to_parquet(out_dir / "test_outcomes.parquet", index=False)
+    df_cif.to_parquet(out_dir / f"cif_cause_of_interest_{cause_of_interest}.parquet", index=False)
+    df_out.to_parquet(out_dir / f"test_outcomes_cause_of_interest_{cause_of_interest}.parquet", index=False)
     (out_dir / "meta.json").write_text(json.dumps(meta, indent=2))
 
+
+import numpy as np
+
+def perm_importance_delta_ibs(
+    predict_cif_raw,          # callable: (x_raw, times_abs) -> cif (N,T,K)
+    x_te_raw, t_te, e_te,
+    times_abs, causes,
+    cause_of_interest: int,
+    seed: int,
+    n_repeats: int = 5,
+):
+    x_te_raw = np.asarray(x_te_raw)
+    t_te = np.asarray(t_te).reshape(-1)
+    e_te = np.asarray(e_te).reshape(-1)
+    times_abs = np.asarray(times_abs, float)
+    causes = np.asarray(causes, int)
+
+    n, p = x_te_raw.shape
+    rng = np.random.default_rng(int(seed))
+
+    # baseline
+    cif0 = np.asarray(predict_cif_raw(x_te_raw, times_abs), np.float32) 
+    cif0_r = np.transpose(cif0, (0, 2, 1))
+
+    ci = int(np.where(causes == int(cause_of_interest))[0][0])
+    ibs0_all = compute_ibs_from_r(t_te, e_te, cif0_r, times_abs, causes)
+    ibs0 = float(ibs0_all[ci, -1])
+
+    imprt = np.zeros(p, dtype=float)
+
+    for j in range(p):
+        ibs_rep = []
+        for _ in range(n_repeats):
+            x_p = x_te_raw.copy()
+            perm = rng.permutation(n)
+            x_p[:, j] = x_p[perm, j]
+
+            cifp = np.asarray(predict_cif_raw(x_p, times_abs), np.float32)
+            cifp_r = np.transpose(cifp, (0, 2, 1)) 
+
+            ibsp_all = compute_ibs_from_r(t_te, e_te, cifp_r, times_abs, causes)
+            ibsp = float(ibsp_all[ci, -1])
+            ibs_rep.append(ibsp)
+
+        imprt[j] = float(np.mean(ibs_rep) - ibs0)
+
+    return imprt, ibs0
+
+def _export_cifshap_t(
+    out_dir,
+    *,
+    shap_values,
+    expected_values,
+    times_abs,
+    cause_of_interest,
+    te_id,
+    feature_names,
+    pooled,
+    meta,
+):
+    np.savez_compressed(
+        out_dir / "cifshap_t.npz",
+        shap_values=np.asarray(shap_values, dtype=np.float32), 
+        expected_values=np.asarray(expected_values, dtype=np.float32), 
+        times_abs=np.asarray(times_abs, dtype=np.float32),
+        te_id=np.asarray(te_id),
+        feature_names=np.asarray(feature_names, dtype=object),
+        cause_of_interest=np.asarray([int(cause_of_interest)], dtype=np.int32),
+    )
+
+    mean_abs = np.mean(np.abs(shap_values), axis=0)   # (P, T)
+    integrated = np.trapz(mean_abs, x=np.asarray(times_abs, float), axis=1)
+
+    payload = {
+        "method": "kernel_cifshap_t",
+        "cause_of_interest": int(cause_of_interest),
+        "pooled": bool(pooled),
+        "feature_names": list(feature_names),
+        "integrated_importance": integrated.tolist(),
+        "meta": meta,
+    }
+    (out_dir / "cifshap_t_summary.json").write_text(json.dumps(payload, indent=2))
 
 ############# Related with metrics
 
@@ -432,7 +514,7 @@ def run_all_models(
     for model in models:
         for v in range(1, outer_folds + 1):
             fold_dir_model = base / model / f"outer_{v}"
-            cif_path = fold_dir_model / "cif.parquet"
+            cif_path = fold_dir_model / f"cif_cause_of_interest_{cause_of_interest}.parquet"
 
             fold_dir_common =  base_orig / f"outer_{v}" if dataset_imputed_from else base / f"outer_{v}"
             test_path = fold_dir_common / "test.parquet"
@@ -471,12 +553,16 @@ def run_all_models(
                 out = np.empty((n, K, Tm), dtype=float)
                 out[row_index, cause_index, time_index] = cif_vec
             
-            perm_path = fold_dir_model / "perm_importance.json"
+            #perm_path = fold_dir_model / "perm_importance.json"
+            perm_path = fold_dir_model / "importance.json"
             if perm_path.exists():
                 d = json.loads(perm_path.read_text())
 
-                imp = np.asarray(d["imp_pooled"], dtype=float)
-                err = np.asarray(d.get("imp_std_between_imp", np.zeros_like(imp)), dtype=float)
+                #imp = np.asarray(d["imp_pooled"], dtype=float)
+                #err = np.asarray(d.get("imp_std_between_imp", np.zeros_like(imp)), dtype=float)
+
+                imp = np.asarray(d["imprt_pooled"], dtype=float)
+                err = np.asarray(d.get("imprt_std_between_imp", np.zeros_like(imp)), dtype=float)
 
                 names = np.asarray([str(x) for x in d["colnames"]], dtype=object)
 
@@ -485,17 +571,29 @@ def run_all_models(
                 names_by_model.setdefault(model, names)
 
                 top_k = 10
-                idx = np.argsort(-imp)[:top_k]
+                imp = np.asarray(imp)
+                names = np.asarray(names)
+
+                k = min(top_k, imp.size)
+                idx = np.argsort(-imp)[:k]
 
                 names_top = names[idx]
-                imp_top = imp[idx]
-                err_top = err[idx]
+                imp_top   = imp[idx]
+                order     = np.argsort(imp_top)
 
-                order = np.argsort(imp_top)
+                y = np.arange(k)
+                plot_kwargs = {}
+                
+                if err is not None:
+                    err = np.asarray(err)
+                    # accept only a vector aligned with imp (reject scalar array(nan))
+                    if err.ndim == 1 and err.shape[0] == imp.shape[0] and np.isfinite(err).any():
+                        err_top = err[idx]
+                        plot_kwargs["xerr"] = err_top[order]
 
-                plt.figure(figsize=(10, max(4, 0.30 * top_k)))
-                plt.barh(np.arange(top_k), imp_top[order], xerr=err_top[order])
-                plt.yticks(np.arange(top_k), names_top[order])
+                plt.figure(figsize=(10, max(4, 0.30 * k)))
+                plt.barh(y, imp_top[order], **plot_kwargs)
+                plt.yticks(y, names_top[order])
                 plt.xlabel("ΔIBS = mean(IBS_perm − IBS_base)  (higher = more important)")
                 plt.title(f"{model} permutation importance (ΔIBS) — fold {v}")
                 plt.grid(True, axis="x", alpha=0.3)
@@ -544,30 +642,38 @@ def run_all_models(
             results[model][v - 1] = res_fold
 
         if len(perm_by_model[model]) > 0:
-            M = np.stack(perm_by_model[model], axis=0)  # (V, p)
+            M = np.stack(perm_by_model[model], axis=0)   # (n_folds, n_features)
             imp_mean = M.mean(axis=0)
             imp_std_folds = M.std(axis=0, ddof=1) if M.shape[0] > 1 else np.zeros_like(imp_mean)
 
-            names = names_by_model[model]
-            if len(names) != len(imp_mean):
-                names = np.asarray([f"x{j}" for j in range(len(imp_mean))], dtype=object)
+            names = np.asarray(names_by_model[model], dtype=object)
+            if names.shape[0] != imp_mean.shape[0]:
+                names = np.asarray([f"x{j}" for j in range(imp_mean.shape[0])], dtype=object)
 
-            top_k = 10
-            idx = np.argsort(-imp_mean)[:top_k]
+            top_k = 20
+            k = min(top_k, imp_mean.size)
+
+            idx = np.argsort(-imp_mean)[:k]
 
             names_top = names[idx]
-            mean_top = imp_mean[idx]
-            err_top = imp_std_folds[idx]
+            mean_top  = imp_mean[idx]
+            err_top   = imp_std_folds[idx]
 
             order = np.argsort(mean_top)
+            y = np.arange(k)
 
-            plt.figure(figsize=(10, max(4, 0.30 * top_k)))
-            plt.barh(np.arange(top_k), mean_top[order], xerr=err_top[order])
-            plt.yticks(np.arange(top_k), names_top[order])
-            plt.xlabel("Mean ΔIBS across outer folds")
-            plt.title(f"{model} permutation importance (mean ΔIBS) across folds")
-            plt.grid(True, axis="x", alpha=0.3)
-            plt.tight_layout()
+            fig, ax = plt.subplots(figsize=(7, 5), dpi=120)  # <- narrower
+
+            ax.barh(y, mean_top[order], xerr=err_top[order], color="0.75", 
+                    edgecolor="0.35",
+                    ecolor="0.35",)
+            ax.set_yticks(y)
+            ax.set_yticklabels(names_top[order])
+            ax.set_xlabel("Mean ΔIBS across outer folds")
+            ax.set_title(f"{model} permutation importance (mean ΔIBS) across folds")
+            ax.grid(True, axis="x", alpha=0.3)
+
+            fig.tight_layout()
             plt.show()
 
     return results
@@ -712,7 +818,7 @@ def plot_out_of_sample(agg, metric="cidx", cause=None):
 def main():
     # configuration
     data_root = "../BenchResults"
-    dataset = "GRI_m_inner_3_imputed_mice"
+    dataset = "METABRIC"
     models = ("FGR", "DeSurv", "csCPH", "FGRP", "RSF", "DeepHit")
     outer_folds = 5
     cause_of_interest = 1
@@ -721,7 +827,7 @@ def main():
     results = run_all_models(
         data_root=data_root,
         dataset=dataset,
-        dataset_imputed_from="GRI_m_inner_3",
+        #dataset_imputed_from="GRI_m_inner_3",
         models=models,
         outer_folds=outer_folds,
         time_col="time",

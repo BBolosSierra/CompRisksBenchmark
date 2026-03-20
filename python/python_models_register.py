@@ -40,6 +40,8 @@ callbacks.consolewrite_warnerror = sys.stderr.write
 
 ## import anything else needed
 ### all the utils and model classes:
+#import CifShapT 
+import shap
 
 import utils
 import utils_DeepHit
@@ -68,9 +70,123 @@ DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 # https://docs.python.org/3/library/abc.html
 class ModelRegister(ABC):
     name: str
+    supports_importance: bool = False
+    perm_repeats: int = 5
+
     @abstractmethod
     def fit_predict_cif(self, x_tr, t_tr, e_tr, x_te, times_abs, causes, cfg, seed):
         raise NotImplementedError
+    
+    def extract_importance(self, *, x_te, t_te, e_te, times_abs, causes, cause_of_interest: int, seed: int):
+        if not self.supports_importance:
+            return None
+        imprt, ibs0 = utils.perm_importance_delta_ibs(
+            self.predict_cif_raw,
+            x_te, t_te, e_te,
+            times_abs, causes,
+            cause_of_interest=cause_of_interest,
+            seed=seed,
+            n_repeats=int(self.perm_repeats),
+        )
+        return {"imprt": imprt, "ibs0": ibs0}
+    
+    def _kernel_cifshap_t(
+        self,
+        *,
+        x_background,
+        x_explain,
+        times_abs,
+        cause_of_interest: int,
+        feature_names=None,
+        nsamples=100,
+    ):
+        """
+        Minimal CIF-SHAP(t) using shap.KernelExplainer.
+        Assumes predict_cif_raw(x_raw, times_abs) returns shape (N, T, K).
+        User-facing cause labels are assumed to be 1..K.
+        """
+        x_background = np.asarray(x_background, dtype=float)
+        x_explain = np.asarray(x_explain, dtype=float)
+        times_abs = np.asarray(times_abs, dtype=float)
+
+        if x_background.ndim != 2:
+            raise ValueError(f"x_background must be 2D, got shape {x_background.shape}")
+        if x_explain.ndim != 2:
+            raise ValueError(f"x_explain must be 2D, got shape {x_explain.shape}")
+
+        n_explain, p = x_explain.shape
+        T = len(times_abs)
+
+        if feature_names is None:
+            feature_names = [f"x{j}" for j in range(p)]
+        else:
+            feature_names = list(feature_names)
+
+        cause_idx = int(cause_of_interest) - 1
+        if cause_idx < 0:
+            raise ValueError("cause_of_interest must be >= 1")
+
+        # sanity check on output shape
+        test_pred = self.predict_cif_raw(x_explain[: min(2, n_explain)], times_abs[: min(2, T)])
+        test_pred = np.asarray(test_pred)
+
+        shap_values = np.zeros((n_explain, p, T), dtype=np.float32)
+        expected_values = np.zeros(T, dtype=np.float32)
+
+        for m, t in enumerate(times_abs):
+            t_arr = np.array([t], dtype=float)
+
+            def f_scalar(X):
+                X = np.asarray(X, dtype=float)
+                cif = self.predict_cif_raw(X, t_arr)   # (N, 1, K)
+                return np.asarray(cif[:, 0, cause_idx], dtype=float)
+
+            explainer = shap.KernelExplainer(
+                model=f_scalar,
+                data=x_background
+            )
+
+            vals = explainer.shap_values(x_explain, nsamples=nsamples)
+            shap_values[:, :, m] = np.asarray(vals, dtype=np.float32)
+            expected_values[m] = np.float32(explainer.expected_value)
+
+        mean_abs = np.mean(np.abs(shap_values), axis=0)   # (P, T)
+        integrated = np.trapezoid(mean_abs, x=times_abs, axis=1).astype(np.float32)
+
+        return {
+            "shap_values": shap_values,                 # (N_explain, P, T)
+            "expected_values": expected_values,         # (T,)
+            "times_abs": times_abs.astype(np.float32),
+            "cause_of_interest": int(cause_of_interest),
+            "feature_names": feature_names,
+            "integrated_importance": integrated,        # (P,)
+        }
+
+    def extract_cifshap_t(
+        self,
+        *,
+        x_background,
+        x_explain,
+        times_abs,
+        cause_of_interest: int,
+        feature_names=None,
+        nsamples=100,
+        seed: int = 0,
+    ):
+        if not self.supports_cifshap_t:
+            return None
+
+        np.random.seed(int(seed))
+
+        return self._kernel_cifshap_t(
+            x_background=x_background,
+            x_explain=x_explain,
+            times_abs=times_abs,
+            cause_of_interest=cause_of_interest,
+            feature_names=feature_names,
+            nsamples=nsamples,
+        )
+    
 MODEL_REGISTRY = {}
 
 # wrapper for deephits vanilla mlp
@@ -88,6 +204,9 @@ class Wrap(torch.nn.Module):
 # DeSurv fit and predict cif
 class DeSurvRegister(ModelRegister):
     name = "DeSurv"
+    supports_importance = True
+    supports_cifshap_t = True
+    perm_repeats = 5
 
     def fit_predict_cif(self, x_tr, t_tr, e_tr, x_va, t_va, e_va, times_abs, causes, cfg, seed):
         torch.manual_seed(seed)
@@ -95,8 +214,8 @@ class DeSurvRegister(ModelRegister):
         #scaler = StandardScaler().fit(x_tr)
         #xs_tr = scaler.transform(x_tr).astype(np.float32)
         #xs_va = scaler.transform(x_va).astype(np.float32)
-        xs_tr, xs_va, scaler = utils._scale_mixed(x_tr, x_va)
-
+        xs_tr, xs_va, scaler, bin_mask = utils._scale_mixed(x_tr, x_va)
+        
         tmax = float(np.max(t_tr))
         tt_tr = (t_tr / tmax).astype(np.float32)
         tt_va = (t_va / tmax).astype(np.float32)
@@ -125,6 +244,8 @@ class DeSurvRegister(ModelRegister):
         self.last_torch_model = model
         self.last_tmax = float(tmax)
         self.scaler = scaler
+        # keeping track of non-binary, the categoricals have been one-hot-encoded (coverted into binaries by other functions in utils)
+        self.num_mask = ~bin_mask
 
         cif_va = utils._predict_cif_chunked(
             model, 
@@ -144,6 +265,21 @@ class DeSurvRegister(ModelRegister):
 
         return np.asarray(cif_va, dtype=np.float32)
     
+    def predict_cif_raw(self, x_raw, times_abs):
+        x_raw = np.asarray(x_raw)
+        xs = x_raw.copy()
+        xs[:, self.num_mask] = self.scaler.transform(xs[:, self.num_mask]).astype(np.float32)
+
+        times_norm = (np.asarray(times_abs, float) / self.last_tmax).astype(np.float32)
+
+        cif = utils._predict_cif_chunked(
+            model=self.last_torch_model,
+            X_scaled=xs.astype(np.float32),
+            times_norm=times_norm,
+            t_chunk=64
+        )
+        return np.asarray(cif, np.float32)
+    
 MODEL_REGISTRY["DeSurv"] = DeSurvRegister()
 
 ################
@@ -155,6 +291,9 @@ MODEL_REGISTRY["DeSurv"] = DeSurvRegister()
 # https://nbviewer.org/github/havakv/pycox/blob/master/examples/deephit_competing_risks.ipynb
 class DeepHitRegister(ModelRegister):
     name = "DeepHit"
+    supports_importance = True
+    supports_cifshap_t: bool = True
+    perm_repeats = 5 
 
     def fit_predict_cif(self, x_tr, t_tr, e_tr, x_va, t_va, e_va, times_abs, causes, cfg, seed):
         # so Deephit has some compatibility isssues with tensorflow 2 and then
@@ -170,8 +309,9 @@ class DeepHitRegister(ModelRegister):
         #tf.set_random_seed(seed)
 
         # looking at import_data.py, they do standarization too 
-        xs_tr, xs_va, scaler = utils._scale_mixed(x_tr, x_va)
-
+        xs_tr, xs_va, scaler, bin_mask = utils._scale_mixed(x_tr, x_va)
+        self.num_mask = ~bin_mask
+        self.scaler = scaler
         # in Deephit causes are >= 1 (censored is not an Event)
         causes = np.asarray(causes, dtype=int) 
         K = len(causes) # like num_Event
@@ -281,6 +421,7 @@ class DeepHitRegister(ModelRegister):
         
         # save
         self.last_torch_model = model
+        self.last_duration_index = np.asarray(labtrans.cuts, dtype=np.float32)
 
         # predict
         cif = model.predict_cif(xs_va)
@@ -351,7 +492,20 @@ class DeepHitRegister(ModelRegister):
                     PARAMETERS = (alpha, beta, gamma)
                     model.train(DATA, MASK, PARAMETERS, keep_prob, lr)
         return '''
+    # for the extract of features
+    def predict_cif_raw(self, x_raw, times_abs):
+        x_raw = np.asarray(x_raw)
+        xs = x_raw.copy()
 
+        xs[:, self.num_mask] = self.scaler.transform(xs[:, self.num_mask]).astype(np.float32)
+        xs = xs.astype(np.float32)
+
+        cif = self.last_torch_model.predict_cif(xs)
+        cif_arr = np.asarray(cif, dtype=np.float32)
+
+        cif_dim = np.transpose(cif_arr, (2, 1, 0))
+        
+        return cif_dim
 
 MODEL_REGISTRY["DeepHit"] = DeepHitRegister()
 
@@ -389,8 +543,6 @@ def _fit_inner2(registered_model: ModelRegister,
     # per cause we take the last ibs 
     # which is brier score integrated over all time points
     ibs_per_cause = ibs_per_cause[:,-1]
-    #print(f"[IBS] R returned  IBS={ibs_per_cause}")
-    # maybe ? here wer take only for the cause_of interest? 
 
     return ibs_per_cause
 
@@ -426,7 +578,11 @@ def _refit_and_predict(
 # mirroring the nested_cv.R 
 def run_fold2(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root: Path,
              dataset: str, model: str, seed_base: int, max_epochs: int, patience: int,
-             cause_of_interest: int, HP_GRID: dict) -> Path:
+             cause_of_interest: int, HP_GRID: dict, *,do_cifshap_t: bool = False,
+             cifshap_bg_size: int = 50,
+             cifshap_n_explain: int = 25,
+             cifshap_time_idx=None,
+             cifshap_nsamples: int = 100,) -> Path:
     # Load outer data
     # First pass to infer features if not provided in manifest
     # tmp = pd.read_parquet(data_dir / f"outer_{v}" / "train.parquet")
@@ -463,8 +619,6 @@ def run_fold2(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root
     # reference outer m = 1 just to hget the number of causes present...
     ref = outer_items[0]
     causes = np.unique(ref["e_tr"][ref["e_tr"] != 0]).astype(int)
-
-    K = len(causes)
     #F = len(inner)
     inner_dirs = utils._inner_fold_dirs(outer_fold_dir)
     F = len(inner_dirs)
@@ -477,8 +631,10 @@ def run_fold2(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root
 
     G = len(HP_GRID)
 
-    # cfg_mat[cause, fold and grid ] = last ibs for that cause of that inner fold
-    cfg_mat = np.full((K, F, G), np.nan, dtype=float)
+    # cfg_mat[fold and grid ] = last ibs for that inner fold based on cause of interest
+    cfg_mat = np.full((F, G), np.nan, dtype=float)
+
+    ci_target = int(np.where(causes == int(cause_of_interest))[0][0])
 
     for gi, cfg in enumerate(HP_GRID):
         print(f"\n[HP] grid {gi+1}/{len(HP_GRID)} cfg={cfg}")
@@ -512,12 +668,14 @@ def run_fold2(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root
                         seed = s_k, max_epochs=max_epochs, patience=patience,
                         cause_of_interest=cause_of_interest
                     )
-                    ibs_ks.append(np.asarray(ibs_k, float))
+                    #ibs_ks.append(np.asarray(ibs_k, float))
+                    ibs_ks.append(float(np.asarray(ibs_k)[ci_target]))
 
                     if DEVICE.type == "cuda":
                         torch.cuda.empty_cache()
 
-                cfg_mat[:, fi, gi] = np.mean(np.stack(ibs_ks, axis=0), axis=0)
+                #cfg_mat[:, fi, gi] = np.mean(np.stack(ibs_ks, axis=0), axis=0)
+                cfg_mat[fi, gi] = float(np.mean(ibs_ks))
             # Inner cv when there is no imputed datasets (complete data without missing values)
             else:
                 idx = json.loads((idir / "indices.json").read_text())
@@ -531,7 +689,8 @@ def run_fold2(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root
                     seed = s, max_epochs=max_epochs, patience=patience,
                     cause_of_interest=cause_of_interest
                 )
-                cfg_mat[:, fi, gi] = ibs_out
+                #cfg_mat[:, fi, gi] = ibs_out
+                cfg_mat[fi, gi] = ibs_out[ci_target]
 
             if DEVICE.type == "cuda":
                 torch.cuda.empty_cache()
@@ -545,156 +704,215 @@ def run_fold2(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root
     # Continue to fit best parameters on the outer folds now. 
 
     # average ibs across inner folds, separated per cause 
-    cfg_av = np.nanmean(cfg_mat, axis=1)
+    #cfg_av = np.nanmean(cfg_mat, axis=1)
 
     # best grid per cause
-    best_idx = np.nanargmin(cfg_av, axis=1)
+    #best_idx = np.nanargmin(cfg_av, axis=1)
     
-    best_cfg_by_cause = {}
-    for ci, k in enumerate(causes):
-        cfg = dict(HP_GRID[int(best_idx[ci])])
-        cfg["t_chunk"] = 64
-        best_cfg_by_cause[int(k)] = cfg
+    #best_cfg_by_cause = {}
+    #for ci, k in enumerate(causes):
+    #    cfg = dict(HP_GRID[int(best_idx[ci])])
+    #    cfg["t_chunk"] = 64
+    #    best_cfg_by_cause[int(k)] = cfg
     
     out_dir = utils.build_store_paths(out_root, dataset, model, v)
+
+    cfg_av = np.nanmean(cfg_mat, axis=0)   # mean across inner folds
+    best_gi = int(np.nanargmin(cfg_av))
+
+    best_cfg = dict(HP_GRID[best_gi])
+    best_cfg["t_chunk"] = 64
+
     selection_payload = {
-        "causes": [int(k) for k in causes],
+        "cause_of_interest": int(cause_of_interest),
         "HP_GRID": HP_GRID,
+        "cfg_scores_by_inner_fold": cfg_mat.tolist(),
         "cfg_av": cfg_av.tolist(),
-        "best_idx": best_idx.tolist(),
-        "best_cfg_by_cause": best_cfg_by_cause
+        "best_idx": best_gi,
+        "best_cfg": best_cfg,
     }
+
+    out_dir = utils.build_store_paths(out_root, dataset, model, v)
+    #selection_payload = {
+    #    "causes": [int(k) for k in causes],
+    #    "HP_GRID": HP_GRID,
+    #    "cfg_av": cfg_av.tolist(),
+    #    "best_idx": best_idx.tolist(),
+    #    "best_cfg_by_cause": best_cfg_by_cause
+    #}
     (out_dir / "selection.json").write_text(json.dumps(selection_payload, indent=2))
 
     s_refit = seed_base + 777*v
 
-    #_refit_and_export(x_tr, t_tr, e_tr, x_te, t_te, e_te, te_idx, times_abs, best_cfg, out_dir, max_epochs, patience, s_refit)
-    #_refit_and_export2(
-    #    x_tr, t_tr, e_tr,
-    #    x_te, t_te, e_te,
-    #    te_idx, times_abs, best_cfg_by_cause,
-    #    out_dir, max_epochs, patience, s_refit, 
-    #    cause_of_interest)
-
     ### we want to select our best parameter conf based on the cause of interest
-    ### we are storing the best hyperm for both causes, but we will carry on just using 1
-    ci = int(np.where(causes == int(cause_of_interest))[0][0])
-    # best grid index for that cause
-    best_gi = int(np.nanargmin(cfg_av[ci, :]))
-    # single flat dict config
-    best_cfg_cause_of_interest = dict(HP_GRID[best_gi])
-    best_cfg_cause_of_interest["t_chunk"] = 64
+    best_cfg=best_cfg
 
-    #for k in list(best_cfg_cause_of_interest.keys()):
-    #    if type(k) is int and k != cause_of_interest:
-    #        del best_cfg_cause_of_interest[k]
-
-    #best_cfg_cause_of_interest = {cause_of_interest : best_cfg_by_cause[cause_of_interest] }
     colnames = outer_items[0].get("colnames")
+    o0 = outer_items[0]
 
-    ## when there is only 1 single imputation
-    if m_outer == 1:
-        o = outer_items[0]
-        cif, meta = _refit_and_predict(
+    for o in outer_items[1:]:
+        if not np.array_equal(o["te_id"], o0["te_id"]):
+            raise RuntimeError("te_id differs across imputations; cannot pool predictions safely.")
+
+    # storage
+    preds = []
+    metas = []
+    # importance
+    imprt_items = []
+
+    cifshap_items = []
+    cifshap_expected_items = []
+    cifshap_te_id = None
+
+    if do_cifshap_t:
+        if cifshap_time_idx is None:
+            step = max(1, len(times_abs) // 15)
+            cifshap_time_idx = np.arange(0, len(times_abs), step, dtype=int)
+        else:
+            cifshap_time_idx = np.asarray(cifshap_time_idx, dtype=int)
+
+        times_shap = np.asarray(times_abs, dtype=float)[cifshap_time_idx]
+
+        n_te0 = o0["x_te"].shape[0]
+        if n_te0 > cifshap_n_explain:
+            rng = np.random.default_rng(s_refit + 12345)
+            cifshap_ex_idx = np.sort(
+                rng.choice(n_te0, size=int(cifshap_n_explain), replace=False)
+            )
+        else:
+            cifshap_ex_idx = np.arange(n_te0)
+
+        cifshap_feature_names = (
+            colnames if colnames is not None else [f"x{j}" for j in range(o0["x_te"].shape[1])]
+        )
+
+    # going throught the outer loop
+    for m, o in enumerate(outer_items, start=1):
+        s_m = s_refit + 10_000 * m
+        torch.manual_seed(s_m)
+        np.random.seed(s_m)
+
+        cif_m, meta_m = _refit_and_predict(
             registered_model,
             o["x_tr"], o["t_tr"], o["e_tr"],
             o["x_te"], o["t_te"], o["e_te"],
-            times_abs=times_abs, causes=causes,
-            best_cfg=best_cfg_cause_of_interest,
-            seed=s_refit, max_epochs=max_epochs, patience=patience
+            times_abs=times_abs,
+            causes=causes,
+            best_cfg=best_cfg,
+            seed=s_m, # s_k before, had a mistake. 
+            max_epochs=max_epochs,
+            patience=patience
         )
-        utils._export_predictions(out_dir, cif, o["te_id"], o["t_te"], o["e_te"], times_abs, causes, meta)
 
-    # when there is multiple imputed datasets
-    else:
-        preds = []
-        metas = []
-        # to store the permutation across imputed datasets delta ibs
-        imp_list = []
-        ibs_o_list = []
-        for kk, o in enumerate(outer_items, start=1):
-            s_m = s_refit + 10_000 * kk
-            torch.manual_seed(s_m); np.random.seed(s_m)
+        preds.append(np.asarray(cif_m, np.float32))
+        metas.append(meta_m)
 
-            cif_m, meta_m = _refit_and_predict(
-                registered_model,
-                o["x_tr"], o["t_tr"], o["e_tr"],
-                o["x_te"], o["t_te"], o["e_te"],
-                times_abs=times_abs, causes=causes,
-                best_cfg=best_cfg_cause_of_interest,
-                seed=s_k, max_epochs=max_epochs, patience=patience
+        # importance for this imputation
+        imp_payload = registered_model.extract_importance(
+            x_te=o["x_te"], t_te=o["t_te"], e_te=o["e_te"],
+            times_abs=times_abs, causes=causes,
+            cause_of_interest=int(cause_of_interest),
+            seed=int(s_m),
+        )
+        if imp_payload is not None:
+            imprt_items.append(imp_payload["imprt"])
+
+        ###
+        if DEVICE.type == "cuda":
+            torch.cuda.empty_cache()
+
+        # pool across imputations (mean)
+        if len(preds) == 1:
+            cif = preds[0]
+            meta = metas[0]
+        else:
+            cif = np.mean(np.stack(preds, axis=0), axis=0)
+            meta = {
+                "pooled": True,
+                "m": int(len(preds)),
+                "cause_of_interest": int(cause_of_interest),
+                "meta_per_imputation": metas,
+            }
+
+        utils._export_predictions(
+            out_dir,
+            cif,
+            o0["te_id"],
+            o0["t_te"],
+            o0["e_te"],
+            times_abs,
+            causes,
+            meta,
+            cause_of_interest
+        )
+
+        if do_cifshap_t:
+            x_bg = np.asarray(o["x_tr"], dtype=float)
+            if x_bg.shape[0] > cifshap_bg_size:
+                rng = np.random.default_rng(s_m)
+                bg_idx = rng.choice(x_bg.shape[0], size=int(cifshap_bg_size), replace=False)
+                x_bg = x_bg[bg_idx]
+
+            x_explain = np.asarray(o["x_te"], dtype=float)[cifshap_ex_idx]
+            te_id_explain = np.asarray(o["te_id"])[cifshap_ex_idx]
+
+            cifshap_payload = registered_model.extract_cifshap_t(
+                x_background=x_bg,
+                x_explain=x_explain,
+                times_abs=times_shap,
+                cause_of_interest=int(cause_of_interest),
+                feature_names=cifshap_feature_names,
+                nsamples=int(cifshap_nsamples),
+                seed=int(s_m),
             )
-            preds.append(cif_m)
-            metas.append(meta_m)
 
-            ## PERMUTATION
-            if registered_model.name == "DeSurv":
-                # rearrange from (N, T, K) to (N, K, T) for r
-                cif_o = np.transpose(cif_m, (0, 2, 1))
-                #print("[IBS] calling R…")
-                ibs_o = utils.compute_ibs_from_r(
-                    o["t_te"], o["e_te"], cif_o, times_abs, causes)
-                ibs_o = ibs_o[ci,-1]
-                ibs_o_list.append(ibs_o)
-                
-                # we need a bunch of this
-                rng = np.random.default_rng(seed_base)
-                torch_model = registered_model.last_torch_model
-                tmax = registered_model.last_tmax
-                times_norm = (np.asarray(times_abs, float) / tmax).astype(np.float32)
-                scaler = registered_model.scaler
-                X_tr_raw = o["x_tr"]
-                bin_mask = np.all((X_tr_raw == 0) | (X_tr_raw == 1) | np.isnan(X_tr_raw), axis=0)
-                num_mask = ~bin_mask 
+            if cifshap_payload is not None:
+                cifshap_items.append(cifshap_payload["shap_values"])
+                cifshap_expected_items.append(cifshap_payload["expected_values"])
+                if cifshap_te_id is None:
+                    cifshap_te_id = te_id_explain
 
-                xs_te_p = np.asarray(o["x_te"]).copy()
-                xs_te_p[:, num_mask] = scaler.transform(xs_te_p[:, num_mask]).astype(np.float32)
 
-                # Perturvate the matrix x_te 
-                p = xs_te_p.shape[1]
-                imp_m = np.zeros(p, dtype=float)
-                
-                for j in range(p):
-                    deltas = []
-                    # n = 5 repeats
-                    for _ in range(5):
-                        xs_p = xs_te_p.copy()    
-                        # generate the array with perm indices
-                        perm = rng.permutation(xs_p.shape[0])
-                        xs_p[:, j] = xs_p[perm,j]
-                        # predict
-                        cif_p = utils._predict_cif_chunked(model=torch_model, X_scaled=xs_p, times_norm=times_norm)
-                        # traspose for t
-                        cif_pt = np.transpose(cif_p, (0, 2, 1))
-                        # compute perm IBS
-                        ibs_p = utils.compute_ibs_from_r(o["t_te"], o["e_te"], cif_pt, times_abs, causes)
-                        ibs_p = ibs_p[ci,-1]
-                        deltas.append(ibs_p)
-                    # delta IBS: difference between original and permutated.
-                    imp_m[j] = float(np.mean(deltas) - ibs_o)
-                imp_list.append(imp_m)
-        # imp_list as long as many imputed datasets we got
-        # imp_pooled is as long as the number of columns
-        if registered_model.name == "DeSurv": 
-            imp_pooled = np.mean(np.stack(imp_list, axis=0), axis=0) 
-            imp_std_between_imp = np.std(np.stack(imp_list, axis=0), axis=0, ddof=1)
-            (out_dir / "perm_importance.json").write_text(json.dumps({
-                "imp_pooled": imp_pooled.tolist(),
-                "imp_std_between_imp": imp_std_between_imp.tolist(),
-                "colnames" : colnames
-            }, indent=2))
-
-        cif = np.mean(np.stack(preds, axis=0), axis=0)
-        o0 = outer_items[0]
-        meta = {
-            "pooled": True,
-            "m": len(outer_items),
+    # pool importance
+    if len(imprt_items) > 0:
+        imp_arr = np.stack(imprt_items, axis=0) 
+        payload = {
+            "method": "permutation_delta_ibs",
             "cause_of_interest": int(cause_of_interest),
-            "meta_per_imputation": metas,
+            "imprt_pooled": imp_arr.mean(axis=0).tolist(),
+            "imprt_std_between_imp": (imp_arr.std(axis=0, ddof=1).tolist() if imp_arr.shape[0] > 1 else None),
+            "colnames": outer_items[0].get("colnames"),
         }
-        
-        utils._export_predictions(out_dir, cif, o0["te_id"], o0["t_te"], o0["e_te"], times_abs, causes, meta)
-        
+        (out_dir / "importance.json").write_text(json.dumps(payload, indent=2))
+
+    if do_cifshap_t and len(cifshap_items) > 0:
+        shap_arr = np.stack(cifshap_items, axis=0)        # (M, Nexp, P, Tsub)
+        exp_arr = np.stack(cifshap_expected_items, axis=0)  # (M, Tsub)
+
+        shap_pooled = shap_arr.mean(axis=0)
+        exp_pooled = exp_arr.mean(axis=0)
+
+        meta_cifshap = {
+            "m": int(len(cifshap_items)),
+            "cause_of_interest": int(cause_of_interest),
+            "time_idx": cifshap_time_idx.tolist(),
+            "times_abs": times_shap.tolist(),
+            "n_explained": int(shap_pooled.shape[0]),
+            "n_background_max": int(cifshap_bg_size),
+            "nsamples": int(cifshap_nsamples),
+        }
+
+        utils._export_cifshap_t(
+            out_dir,
+            shap_values=shap_pooled,
+            expected_values=exp_pooled,
+            times_abs=times_shap,
+            cause_of_interest=int(cause_of_interest),
+            te_id=cifshap_te_id,
+            feature_names=cifshap_feature_names,
+            pooled=True,
+            meta=meta_cifshap,
+        )
     
     return out_dir
 
@@ -702,11 +920,11 @@ def run_fold2(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data_dir", type=str, default="../BenchResults/SYN_DEEPHIT")
+    ap.add_argument("--data_dir", type=str, default="../BenchResults/HD")
     ap.add_argument("--out_root", type=str, default="../BenchResults/")
     ap.add_argument("--outer_folds", type=int, default=None, help="override; else read from manifest.json")
     ap.add_argument("--model", type=str, default="DeepHit")
-    ap.add_argument("--dataset", type=str, default="SYN_DEEPHIT")
+    ap.add_argument("--dataset", type=str, default="HD")
     ap.add_argument("--cause_of_interest", type=int, default=1)
     ap.add_argument("--seed", type=int, default=123)
     ap.add_argument("--max_epochs", type=int, default=300)
@@ -732,7 +950,7 @@ def main():
     HP_GRID_GRI_DESURV = hyperparam_dics.HP_GRID_GRI_DESURV
     HP_GRID_GRI_DEEPHIT = hyperparam_dics.HP_GRID_GRI_DEEPHIT
 
-    datasets = {"METABRIC", "HD", "FRAMINGHAM", "SYN_DEEPHIT", "PBC_o3_i2_imputed_mice"}
+    datasets = {"METABRIC", "HD", "FRAMINGHAM", "SYN_DEEPHIT", "PBC_o3_i2_imputed_mice", "GRI_m_inner_3_imputed_mice"}
     if args.dataset in datasets and args.model == "DeepHit":
         HP_GRID = HP_GRID_DEFAULT_DEEPHIT
     elif args.dataset in datasets and args.model == "DeSurv":
@@ -754,7 +972,13 @@ def main():
                 v=v, man=man, times_abs=times, data_dir=data_dir, out_root=out_root,
                 dataset=args.dataset, model=args.model, seed_base=args.seed,
                 max_epochs=args.max_epochs, patience=args.patience, cause_of_interest = args.cause_of_interest,
-                HP_GRID = HP_GRID
+                HP_GRID = HP_GRID, 
+                # shap stuff
+                do_cifshap_t=False,
+                cifshap_bg_size=50,
+                cifshap_n_explain=25,
+                cifshap_time_idx=None,
+                cifshap_nsamples=100
             )
             # best hyperparameters based on their loss 
             '''p = run_fold(
