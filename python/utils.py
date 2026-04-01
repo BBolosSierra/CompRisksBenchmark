@@ -327,7 +327,7 @@ def _export_predictions(out_dir, cif, te_idx, t_te, e_te, times_abs, causes, met
 import numpy as np
 
 def perm_importance_delta_ibs(
-    predict_cif_raw,          # callable: (x_raw, times_abs) -> cif (N,T,K)
+    predict_cif_raw, 
     x_te_raw, t_te, e_te,
     times_abs, causes,
     cause_of_interest: int,
@@ -537,7 +537,9 @@ def run_all_models(
                 # R uses column-major order so that we mimic this with order="F"
                 out = cif_vec.reshape((n, K, Tm), order="F")
 
-            elif model in ("DeSurv", "DeepHit"):
+            elif model in ("DeSurv", "DeepHit","DeepHit_fixed_ibs", "DeepHit_early_ibs", 
+                           "DeepHit_early_loss", "DeepHit_fixed_loss", "DeSurv_fixed_ibs", 
+                           "DeSurv_early_ibs", "DeSurv_early_loss", "DeSurv_fixed_loss"):
                 # we need to map because the way the df_test is saved in R
                 row_index = pd.Categorical(
                     df_cif["row_id"].astype(str), categories=df_test["row_id"].astype(str), ordered=True
@@ -662,11 +664,11 @@ def run_all_models(
             order = np.argsort(mean_top)
             y = np.arange(k)
 
-            fig, ax = plt.subplots(figsize=(7, 5), dpi=120)  # <- narrower
+            fig, ax = plt.subplots(figsize=(7, 5), dpi=120)
 
-            ax.barh(y, mean_top[order], xerr=err_top[order], color="0.75", 
-                    edgecolor="0.35",
-                    ecolor="0.35",)
+            ax.barh(y, mean_top[order], xerr=err_top[order], color="0.3", 
+                    edgecolor="0.1",
+                    ecolor="0.1",)
             ax.set_yticks(y)
             ax.set_yticklabels(names_top[order])
             ax.set_xlabel("Mean ΔIBS across outer folds")
@@ -782,7 +784,7 @@ def plot_out_of_sample(agg, metric="cidx", cause=None):
                             alpha=0.15, color=color)
 
         ax.set_xlabel("Time")
-        ax.xaxis.set_major_locator(MultipleLocator(50))
+        ax.xaxis.set_major_locator(MultipleLocator(15))
 
     else:
         x = np.arange(len(models))
@@ -808,7 +810,7 @@ def plot_out_of_sample(agg, metric="cidx", cause=None):
     ax.set_ylabel(metric.upper())
     ax.set_yticks(np.arange(0.0, 1.01, 0.25))
     ax.set_ylim(0, 1)
-    ax.legend(title="Model")
+    ax.legend(title="Model", ncol=2, frameon=True)
     ax.grid(True, which="both", alpha=0.3)
     plt.tight_layout()
     plt.show()

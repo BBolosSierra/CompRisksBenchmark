@@ -61,20 +61,21 @@ DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 #### all the code has been developed was based on DeSurv first, but we
 ## want to make sure that any other model can be added easily to the benchmark
-## Just as done in the R code, we want to "register" the models easily 
+## Just as done in the R code, we want to "register" the models "easily"
 ## The idea is that we do not need to write the fit_inner and all
 ## other functions per each model. But make each model use those functions. 
-## This can help as a template...
 
 # then using this per each model
 # https://docs.python.org/3/library/abc.html
 class ModelRegister(ABC):
     name: str
     supports_importance: bool = False
+    supports_cifshap_t: bool = False
     perm_repeats: int = 5
 
     @abstractmethod
-    def fit_predict_cif(self, x_tr, t_tr, e_tr, x_te, times_abs, causes, cfg, seed):
+    #def fit_predict_cif(self, x_tr, t_tr, e_tr, x_te, times_abs, causes, cfg, seed):
+    def fit_predict_cif(self, x_tr, t_tr, e_tr, x_va, t_va, e_va, times_abs, causes, cfg, seed):
         raise NotImplementedError
     
     def extract_importance(self, *, x_te, t_te, e_te, times_abs, causes, cause_of_interest: int, seed: int):
@@ -101,9 +102,8 @@ class ModelRegister(ABC):
         nsamples=100,
     ):
         """
-        Minimal CIF-SHAP(t) using shap.KernelExplainer.
+        Minimal CifSHAP(t) using shap.KernelExplainer.
         Assumes predict_cif_raw(x_raw, times_abs) returns shape (N, T, K).
-        User-facing cause labels are assumed to be 1..K.
         """
         x_background = np.asarray(x_background, dtype=float)
         x_explain = np.asarray(x_explain, dtype=float)
@@ -123,8 +123,6 @@ class ModelRegister(ABC):
             feature_names = list(feature_names)
 
         cause_idx = int(cause_of_interest) - 1
-        if cause_idx < 0:
-            raise ValueError("cause_of_interest must be >= 1")
 
         # sanity check on output shape
         test_pred = self.predict_cif_raw(x_explain[: min(2, n_explain)], times_abs[: min(2, T)])
@@ -138,7 +136,7 @@ class ModelRegister(ABC):
 
             def f_scalar(X):
                 X = np.asarray(X, dtype=float)
-                cif = self.predict_cif_raw(X, t_arr)   # (N, 1, K)
+                cif = self.predict_cif_raw(X, t_arr) 
                 return np.asarray(cif[:, 0, cause_idx], dtype=float)
 
             explainer = shap.KernelExplainer(
@@ -150,16 +148,16 @@ class ModelRegister(ABC):
             shap_values[:, :, m] = np.asarray(vals, dtype=np.float32)
             expected_values[m] = np.float32(explainer.expected_value)
 
-        mean_abs = np.mean(np.abs(shap_values), axis=0)   # (P, T)
+        mean_abs = np.mean(np.abs(shap_values), axis=0) 
         integrated = np.trapezoid(mean_abs, x=times_abs, axis=1).astype(np.float32)
 
         return {
-            "shap_values": shap_values,                 # (N_explain, P, T)
-            "expected_values": expected_values,         # (T,)
+            "shap_values": shap_values,
+            "expected_values": expected_values,
             "times_abs": times_abs.astype(np.float32),
             "cause_of_interest": int(cause_of_interest),
             "feature_names": feature_names,
-            "integrated_importance": integrated,        # (P,)
+            "integrated_importance": integrated,
         }
 
     def extract_cifshap_t(
@@ -187,8 +185,6 @@ class ModelRegister(ABC):
             nsamples=nsamples,
         )
     
-MODEL_REGISTRY = {}
-
 # wrapper for deephits vanilla mlp
 class Wrap(torch.nn.Module):
     def __init__(self, mlp, K, T):
@@ -233,12 +229,16 @@ class DeSurvRegister(ModelRegister):
             **cfg.get("extra", {})
         ).to(DEVICE)
 
+        use_val_loss_training = bool(cfg.get("use_val_loss_training", False))
+
         model.optimize(tr_loader, 
                        n_epochs=cfg["max_epochs"],
                        logging_freq=1, 
-                       data_loader_val=None,
-                    max_wait=cfg["patience"])
+                       data_loader_val=va_loader if use_val_loss_training else None,
+                       max_wait=cfg["patience"])
         model.eval()
+
+        last_val_loss = model.evaluate_loss(va_loader)
 
         #store: 
         self.last_torch_model = model
@@ -253,11 +253,13 @@ class DeSurvRegister(ModelRegister):
             times_norm,
             t_chunk=cfg.get("t_chunk", 64)
         ) 
-        # maybe we can store this, do not know if it works yet
+        # maybe we can store this
         self.last_meta = {
             "tmax": tmax,
             # error in json if scaler is in 
             #"scaler": scaler,
+            "best_val_loss": None if model.best_val_loss is None else float(model.best_val_loss),
+            "last_val_loss": last_val_loss,
             "scaler_mean": scaler.mean_.astype(float).tolist(),
             "scaler_scale": scaler.scale_.astype(float).tolist(),
         }
@@ -280,7 +282,6 @@ class DeSurvRegister(ModelRegister):
         )
         return np.asarray(cif, np.float32)
     
-MODEL_REGISTRY["DeSurv"] = DeSurvRegister()
 
 ################
 # Deephit
@@ -343,6 +344,10 @@ class DeepHitRegister(ModelRegister):
 
         dur_idx, events = labtrans.transform(t_tr, e_tr)
         y_tr = (dur_idx.astype(np.int64), events.astype(np.int64))
+
+        dur_idx_va, events_va = labtrans.transform(t_va, e_va)
+        
+        y_va = (dur_idx_va.astype(np.int64), events_va.astype(np.int64))
 
         in_features = xs_tr.shape[1]
         num_nodes = [int(cfg["hidden_dim"]), int(cfg["hidden_dim"])]
@@ -416,8 +421,39 @@ class DeepHitRegister(ModelRegister):
         patience = int(cfg["patience"])
 
         #callbacks = [tt.callbacks.EarlyStopping(patience=patience)]
-        callbacks = None
-        model.fit(xs_tr, y_tr, batch_size=bs, epochs=epochs, callbacks=callbacks, verbose=False)
+        use_val_loss_training = bool(cfg.get("use_val_loss_training", False))
+
+        best_val_loss = None
+        last_val_loss = None
+
+        # https://github.com/havakv/pycox/blob/3eccdd7fd9844a060f50fdcc315659f33a2d2dc1/examples/01_introduction.ipynb#L666
+        if use_val_loss_training:
+            early_stop = tt.callbacks.EarlyStopping(patience=patience)
+            log = model.fit(
+                xs_tr, y_tr,
+                batch_size=bs,
+                epochs=epochs,
+                callbacks=[early_stop],
+                val_data=(xs_va, y_va),
+                verbose=False
+            )
+            best_val_loss = float(early_stop.cur_best)
+        else:
+            log = model.fit(
+                xs_tr, y_tr,
+                batch_size=bs,
+                epochs=epochs,
+                callbacks=None,
+                verbose=False
+            )
+            # computing the overall validation loss without the early stopping
+            last_val_loss = float(model.score_in_batches(xs_va,y_va,
+                                          batch_size=bs,
+                                          eval_=True,
+                                          mean=True,
+                                          numpy=False)["loss"].item())
+
+        #model.fit(xs_tr, y_tr, batch_size=bs, epochs=epochs, callbacks=callbacks, verbose=False)
         
         # save
         self.last_torch_model = model
@@ -428,12 +464,17 @@ class DeepHitRegister(ModelRegister):
         cif_arr = np.asarray(cif, dtype=np.float32)
         # (K, T, N) -> (N, T, K)
         cif_dim = np.transpose(cif_arr, (2, 1, 0))
-
-        # json-safe meta if you want
+        # json-safe meta 
         self.last_meta = {
             "scaler_mean": scaler.mean_.astype(float).tolist(),
             "scaler_scale": scaler.scale_.astype(float).tolist(),
+            "best_val_loss": best_val_loss,
+            "last_val_loss": last_val_loss
+
         }
+        #hp_metric="loss", train_mode="fixed" -> uses last_val_loss
+        #hp_metric="loss", train_mode="earlystop" -> uses best_val_loss
+
         return np.asarray(cif_dim, dtype=np.float32)
     
         '''
@@ -504,10 +545,20 @@ class DeepHitRegister(ModelRegister):
         cif_arr = np.asarray(cif, dtype=np.float32)
 
         cif_dim = np.transpose(cif_arr, (2, 1, 0))
-        
-        return cif_dim
 
-MODEL_REGISTRY["DeepHit"] = DeepHitRegister()
+        # just making sure we have the right times.
+        model_times = np.asarray(self.last_duration_index, dtype=float)
+        req_times = np.asarray(times_abs, dtype=float)
+
+        idx = np.searchsorted(model_times, req_times)
+
+        # require exact match
+        if np.any(idx >= len(model_times)) or np.any(model_times[idx] != req_times):
+            raise ValueError(
+                "Requested times_abs are not exactly contained in DeepHit duration_index. "
+                f"Requested={req_times}, model_times={model_times}"
+            )
+        return cif_dim[:, idx, :]
 
 #################################################
 
@@ -517,509 +568,3 @@ MODEL_REGISTRY["DeepHit"] = DeepHitRegister()
 
 #################################################
 
-# Functions to be used: 
-
-# for when hyperparameter tunning is based on IBS from riskregression
-def _fit_inner2(registered_model: ModelRegister, 
-                x_tr, t_tr, e_tr,
-                x_va, t_va, e_va,
-                cfg, times_abs, causes,
-                seed, max_epochs, patience, 
-                cause_of_interest: int):
-
-    cfg = dict(cfg)
-    cfg["max_epochs"] = max_epochs
-    cfg["patience"] = patience
-
-    cif_va = registered_model.fit_predict_cif(x_tr, t_tr, e_tr, x_va, t_va, e_va, 
-                                              times_abs, causes, cfg, seed)
-    # rearrange from (N, T, K) to (N, K, T) for r
-    cif_va_r = np.transpose(cif_va, (0, 2, 1))
-
-    #print("[IBS] calling R…")
-    ibs_per_cause = utils.compute_ibs_from_r(
-        t_va, e_va, cif_va_r, times_abs, causes
-    )
-    # per cause we take the last ibs 
-    # which is brier score integrated over all time points
-    ibs_per_cause = ibs_per_cause[:,-1]
-
-    return ibs_per_cause
-
-
-def _refit_and_predict(
-    registered_model: ModelRegister,
-    x_tr, t_tr, e_tr,
-    x_te, t_te, e_te,
-    times_abs, causes,
-    best_cfg, seed, max_epochs, patience
-):
-    cfg = dict(best_cfg)
-    cfg["max_epochs"] = max_epochs
-    cfg["patience"] = patience
-
-    cif = registered_model.fit_predict_cif(x_tr, t_tr, e_tr, x_te, t_te, e_te, times_abs, causes, cfg, seed)
-
-    meta = {
-        "model": registered_model.name,
-        "seed": int(seed),
-        "best_cfg": best_cfg,
-
-    }
-    if hasattr(registered_model, "last_meta"):
-        meta.update(registered_model.last_meta)
-
-    return np.asarray(cif, np.float32), meta
-
-
-
-
-# adapting the run fold to IBS hyperparameter selection
-# mirroring the nested_cv.R 
-def run_fold2(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root: Path,
-             dataset: str, model: str, seed_base: int, max_epochs: int, patience: int,
-             cause_of_interest: int, HP_GRID: dict, *,do_cifshap_t: bool = False,
-             cifshap_bg_size: int = 50,
-             cifshap_n_explain: int = 25,
-             cifshap_time_idx=None,
-             cifshap_nsamples: int = 100,) -> Path:
-    # Load outer data
-    # First pass to infer features if not provided in manifest
-    # tmp = pd.read_parquet(data_dir / f"outer_{v}" / "train.parquet")
-    # feature_cols = _infer_feature_cols(man, tmp)
-
-    #outer = load_outer_fold(data_dir, v, feature_cols)
-    #tr_df = outer["tr_df"]
-    #inner = build_inner_splits(outer["fold_dir"], tr_df["row_id"].astype(str).to_numpy())
-
-    #x_tr, t_tr, e_tr = outer["x_tr"], outer["t_tr"], outer["e_tr"]
-    #x_te, t_te, e_te = outer["x_te"], outer["t_te"], outer["e_te"]
-
-    # te_idx = outer["te_idx"]
-    # causes = np.unique(e_tr[e_tr != 0])
-    # causes = np.asarray(causes, dtype=int)
-
-    registered_model = MODEL_REGISTRY[model]
-    
-    outer_fold_dir = data_dir / f"outer_{v}"
-
-    # infer features from either train_imp_1.parquet or train.parquet
-    probe = outer_fold_dir / "train_imp_1.parquet"
-    if not probe.exists():
-        probe = outer_fold_dir / "train.parquet"
-    tmp = pd.read_parquet(probe)
-    feature_cols = utils._infer_feature_cols(man, tmp)
-
-    # OUTER: list of (train,test) pairs; len = m_outer
-    outer_pairs = utils._split_pairs(outer_fold_dir, "train", "test")
-    # after transforming with remake_X
-    outer_items = [utils._load_pair(trp, tep, feature_cols) for (trp, tep) in outer_pairs]
-    m_outer = len(outer_items)
-
-    # reference outer m = 1 just to hget the number of causes present...
-    ref = outer_items[0]
-    causes = np.unique(ref["e_tr"][ref["e_tr"] != 0]).astype(int)
-    #F = len(inner)
-    inner_dirs = utils._inner_fold_dirs(outer_fold_dir)
-    F = len(inner_dirs)
-
-    # mapping for indices.json fallback
-    row_to_pos = {rid: i for i, rid in enumerate(ref["tr_id"])}
-
-    # Hyperparameter grid
-    HP_GRID = HP_GRID
-
-    G = len(HP_GRID)
-
-    # cfg_mat[fold and grid ] = last ibs for that inner fold based on cause of interest
-    cfg_mat = np.full((F, G), np.nan, dtype=float)
-
-    ci_target = int(np.where(causes == int(cause_of_interest))[0][0])
-
-    for gi, cfg in enumerate(HP_GRID):
-        print(f"\n[HP] grid {gi+1}/{len(HP_GRID)} cfg={cfg}")
-        for fi, idir in enumerate(inner_dirs):
-            s = seed_base + 1000*v + fi
-            torch.manual_seed(s); np.random.seed(s)
-            print(f"  [HP] inner {fi+1}/{len(inner_dirs)} seed={s} dir={idir}")
-            #tr_idx = np.asarray(sp["train"], dtype=int)
-            #va_idx = np.asarray(sp["val"], dtype=int)
-            tr1 = idir / "train_imp_1.parquet"
-            va1 = idir / "val_imp_1.parquet"
-
-            #ibs_out = _fit_inner2(
-            #    x_tr[tr_idx], t_tr[tr_idx], e_tr[tr_idx],
-            #    x_tr[va_idx], t_tr[va_idx], e_tr[va_idx],
-            #    cfg, times_abs = times_abs, causes=causes, max_epochs=max_epochs, patience=patience
-            #)
-            # Inner cv when there are imputed datasets due to missingness...
-            if tr1.exists() and va1.exists():
-                inner_pairs = utils._split_pairs(idir, "train", "val") 
-                ibs_ks = []
-                for kk, (trp, vap) in enumerate(inner_pairs, start=1):
-                    s_k = s + 10_000 * kk
-                    torch.manual_seed(s_k); np.random.seed(s_k)
-
-                    inner_item = utils._load_pair(trp, vap, feature_cols)
-                    ibs_k =_fit_inner2(registered_model, 
-                        inner_item["x_tr"], inner_item["t_tr"], inner_item["e_tr"],
-                        inner_item["x_te"], inner_item["t_te"], inner_item["e_te"],
-                        cfg, times_abs=times_abs, causes=causes,
-                        seed = s_k, max_epochs=max_epochs, patience=patience,
-                        cause_of_interest=cause_of_interest
-                    )
-                    #ibs_ks.append(np.asarray(ibs_k, float))
-                    ibs_ks.append(float(np.asarray(ibs_k)[ci_target]))
-
-                    if DEVICE.type == "cuda":
-                        torch.cuda.empty_cache()
-
-                #cfg_mat[:, fi, gi] = np.mean(np.stack(ibs_ks, axis=0), axis=0)
-                cfg_mat[fi, gi] = float(np.mean(ibs_ks))
-            # Inner cv when there is no imputed datasets (complete data without missing values)
-            else:
-                idx = json.loads((idir / "indices.json").read_text())
-                tr_idx = np.array([row_to_pos[str(x)] for x in idx["train_row_id"]], dtype=np.int64)
-                va_idx = np.array([row_to_pos[str(x)] for x in idx["val_row_id"]], dtype=np.int64)
-
-                ibs_out = _fit_inner2(registered_model,
-                    ref["x_tr"][tr_idx], ref["t_tr"][tr_idx], ref["e_tr"][tr_idx],
-                    ref["x_tr"][va_idx], ref["t_tr"][va_idx], ref["e_tr"][va_idx],
-                    cfg, times_abs=times_abs, causes=causes,
-                    seed = s, max_epochs=max_epochs, patience=patience,
-                    cause_of_interest=cause_of_interest
-                )
-                #cfg_mat[:, fi, gi] = ibs_out
-                cfg_mat[fi, gi] = ibs_out[ci_target]
-
-            if DEVICE.type == "cuda":
-                torch.cuda.empty_cache()
-
-            # store the ibs 
-            #cfg_mat[:, fi, gi] = ibs_out
-
-        # store
-        #scores.append({"cfg": cfg, "mean_val": float(np.nanmean(vals)), "std_val": float(np.nanstd(vals))})
-    
-    # Continue to fit best parameters on the outer folds now. 
-
-    # average ibs across inner folds, separated per cause 
-    #cfg_av = np.nanmean(cfg_mat, axis=1)
-
-    # best grid per cause
-    #best_idx = np.nanargmin(cfg_av, axis=1)
-    
-    #best_cfg_by_cause = {}
-    #for ci, k in enumerate(causes):
-    #    cfg = dict(HP_GRID[int(best_idx[ci])])
-    #    cfg["t_chunk"] = 64
-    #    best_cfg_by_cause[int(k)] = cfg
-    
-    out_dir = utils.build_store_paths(out_root, dataset, model, v)
-
-    cfg_av = np.nanmean(cfg_mat, axis=0)   # mean across inner folds
-    best_gi = int(np.nanargmin(cfg_av))
-
-    best_cfg = dict(HP_GRID[best_gi])
-    best_cfg["t_chunk"] = 64
-
-    selection_payload = {
-        "cause_of_interest": int(cause_of_interest),
-        "HP_GRID": HP_GRID,
-        "cfg_scores_by_inner_fold": cfg_mat.tolist(),
-        "cfg_av": cfg_av.tolist(),
-        "best_idx": best_gi,
-        "best_cfg": best_cfg,
-    }
-
-    out_dir = utils.build_store_paths(out_root, dataset, model, v)
-    #selection_payload = {
-    #    "causes": [int(k) for k in causes],
-    #    "HP_GRID": HP_GRID,
-    #    "cfg_av": cfg_av.tolist(),
-    #    "best_idx": best_idx.tolist(),
-    #    "best_cfg_by_cause": best_cfg_by_cause
-    #}
-    (out_dir / "selection.json").write_text(json.dumps(selection_payload, indent=2))
-
-    s_refit = seed_base + 777*v
-
-    ### we want to select our best parameter conf based on the cause of interest
-    best_cfg=best_cfg
-
-    colnames = outer_items[0].get("colnames")
-    o0 = outer_items[0]
-
-    for o in outer_items[1:]:
-        if not np.array_equal(o["te_id"], o0["te_id"]):
-            raise RuntimeError("te_id differs across imputations; cannot pool predictions safely.")
-
-    # storage
-    preds = []
-    metas = []
-    # importance
-    imprt_items = []
-
-    cifshap_items = []
-    cifshap_expected_items = []
-    cifshap_te_id = None
-
-    if do_cifshap_t:
-        if cifshap_time_idx is None:
-            step = max(1, len(times_abs) // 15)
-            cifshap_time_idx = np.arange(0, len(times_abs), step, dtype=int)
-        else:
-            cifshap_time_idx = np.asarray(cifshap_time_idx, dtype=int)
-
-        times_shap = np.asarray(times_abs, dtype=float)[cifshap_time_idx]
-
-        n_te0 = o0["x_te"].shape[0]
-        if n_te0 > cifshap_n_explain:
-            rng = np.random.default_rng(s_refit + 12345)
-            cifshap_ex_idx = np.sort(
-                rng.choice(n_te0, size=int(cifshap_n_explain), replace=False)
-            )
-        else:
-            cifshap_ex_idx = np.arange(n_te0)
-
-        cifshap_feature_names = (
-            colnames if colnames is not None else [f"x{j}" for j in range(o0["x_te"].shape[1])]
-        )
-
-    # going throught the outer loop
-    for m, o in enumerate(outer_items, start=1):
-        s_m = s_refit + 10_000 * m
-        torch.manual_seed(s_m)
-        np.random.seed(s_m)
-
-        cif_m, meta_m = _refit_and_predict(
-            registered_model,
-            o["x_tr"], o["t_tr"], o["e_tr"],
-            o["x_te"], o["t_te"], o["e_te"],
-            times_abs=times_abs,
-            causes=causes,
-            best_cfg=best_cfg,
-            seed=s_m, # s_k before, had a mistake. 
-            max_epochs=max_epochs,
-            patience=patience
-        )
-
-        preds.append(np.asarray(cif_m, np.float32))
-        metas.append(meta_m)
-
-        # importance for this imputation
-        imp_payload = registered_model.extract_importance(
-            x_te=o["x_te"], t_te=o["t_te"], e_te=o["e_te"],
-            times_abs=times_abs, causes=causes,
-            cause_of_interest=int(cause_of_interest),
-            seed=int(s_m),
-        )
-        if imp_payload is not None:
-            imprt_items.append(imp_payload["imprt"])
-
-        ###
-        if DEVICE.type == "cuda":
-            torch.cuda.empty_cache()
-
-        # pool across imputations (mean)
-        if len(preds) == 1:
-            cif = preds[0]
-            meta = metas[0]
-        else:
-            cif = np.mean(np.stack(preds, axis=0), axis=0)
-            meta = {
-                "pooled": True,
-                "m": int(len(preds)),
-                "cause_of_interest": int(cause_of_interest),
-                "meta_per_imputation": metas,
-            }
-
-        utils._export_predictions(
-            out_dir,
-            cif,
-            o0["te_id"],
-            o0["t_te"],
-            o0["e_te"],
-            times_abs,
-            causes,
-            meta,
-            cause_of_interest
-        )
-
-        if do_cifshap_t:
-            x_bg = np.asarray(o["x_tr"], dtype=float)
-            if x_bg.shape[0] > cifshap_bg_size:
-                rng = np.random.default_rng(s_m)
-                bg_idx = rng.choice(x_bg.shape[0], size=int(cifshap_bg_size), replace=False)
-                x_bg = x_bg[bg_idx]
-
-            x_explain = np.asarray(o["x_te"], dtype=float)[cifshap_ex_idx]
-            te_id_explain = np.asarray(o["te_id"])[cifshap_ex_idx]
-
-            cifshap_payload = registered_model.extract_cifshap_t(
-                x_background=x_bg,
-                x_explain=x_explain,
-                times_abs=times_shap,
-                cause_of_interest=int(cause_of_interest),
-                feature_names=cifshap_feature_names,
-                nsamples=int(cifshap_nsamples),
-                seed=int(s_m),
-            )
-
-            if cifshap_payload is not None:
-                cifshap_items.append(cifshap_payload["shap_values"])
-                cifshap_expected_items.append(cifshap_payload["expected_values"])
-                if cifshap_te_id is None:
-                    cifshap_te_id = te_id_explain
-
-
-    # pool importance
-    if len(imprt_items) > 0:
-        imp_arr = np.stack(imprt_items, axis=0) 
-        payload = {
-            "method": "permutation_delta_ibs",
-            "cause_of_interest": int(cause_of_interest),
-            "imprt_pooled": imp_arr.mean(axis=0).tolist(),
-            "imprt_std_between_imp": (imp_arr.std(axis=0, ddof=1).tolist() if imp_arr.shape[0] > 1 else None),
-            "colnames": outer_items[0].get("colnames"),
-        }
-        (out_dir / "importance.json").write_text(json.dumps(payload, indent=2))
-
-    if do_cifshap_t and len(cifshap_items) > 0:
-        shap_arr = np.stack(cifshap_items, axis=0)        # (M, Nexp, P, Tsub)
-        exp_arr = np.stack(cifshap_expected_items, axis=0)  # (M, Tsub)
-
-        shap_pooled = shap_arr.mean(axis=0)
-        exp_pooled = exp_arr.mean(axis=0)
-
-        meta_cifshap = {
-            "m": int(len(cifshap_items)),
-            "cause_of_interest": int(cause_of_interest),
-            "time_idx": cifshap_time_idx.tolist(),
-            "times_abs": times_shap.tolist(),
-            "n_explained": int(shap_pooled.shape[0]),
-            "n_background_max": int(cifshap_bg_size),
-            "nsamples": int(cifshap_nsamples),
-        }
-
-        utils._export_cifshap_t(
-            out_dir,
-            shap_values=shap_pooled,
-            expected_values=exp_pooled,
-            times_abs=times_shap,
-            cause_of_interest=int(cause_of_interest),
-            te_id=cifshap_te_id,
-            feature_names=cifshap_feature_names,
-            pooled=True,
-            meta=meta_cifshap,
-        )
-    
-    return out_dir
-
-
-
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--data_dir", type=str, default="../BenchResults/HD")
-    ap.add_argument("--out_root", type=str, default="../BenchResults/")
-    ap.add_argument("--outer_folds", type=int, default=None, help="override; else read from manifest.json")
-    ap.add_argument("--model", type=str, default="DeepHit")
-    ap.add_argument("--dataset", type=str, default="HD")
-    ap.add_argument("--cause_of_interest", type=int, default=1)
-    ap.add_argument("--seed", type=int, default=123)
-    ap.add_argument("--max_epochs", type=int, default=300)
-    ap.add_argument("--patience", type=int, default=20)
-    args = ap.parse_args()
-
-    training = True
-
-    #rng = np.random.default_rng(args.seed)
-    torch.manual_seed(args.seed)
-    np.random.seed(args.seed)
-
-    out_root = Path(args.out_root)
-    data_dir = Path(args.data_dir)
-
-    man, times = utils.load_manifest_times(data_dir)
-    V = args.outer_folds or int(man["outer_folds"])
-
-    # Default hyperparamter grid used for all different datasets
-    HP_GRID_DEFAULT_DEEPHIT = hyperparam_dics.HP_GRID_DEFAULT_DEEPHIT
-    HP_GRID_DEFAULT_DESURV = hyperparam_dics.HP_GRID_DEFAULT_DESURV
-    # Grid used for my own little dataset (not inlcuded in this benchmark)
-    HP_GRID_GRI_DESURV = hyperparam_dics.HP_GRID_GRI_DESURV
-    HP_GRID_GRI_DEEPHIT = hyperparam_dics.HP_GRID_GRI_DEEPHIT
-
-    datasets = {"METABRIC", "HD", "FRAMINGHAM", "SYN_DEEPHIT", "PBC_o3_i2_imputed_mice", "GRI_m_inner_3_imputed_mice"}
-    if args.dataset in datasets and args.model == "DeepHit":
-        HP_GRID = HP_GRID_DEFAULT_DEEPHIT
-    elif args.dataset in datasets and args.model == "DeSurv":
-        HP_GRID = HP_GRID_DEFAULT_DESURV
-    elif "GRI" in args.dataset and args.model == "DeSurv":
-        HP_GRID = HP_GRID_GRI_DESURV
-    elif "GRI" in args.dataset and args.model == "DeepHit":
-        #HP_GRID = HP_GRID_GRI_DEEPHIT
-        HP_GRID = HP_GRID_GRI_DEEPHIT
-    else: 
-        print("Hyperparameter grid not given.")
-        raise 
-
-    if training:
-        paths = []
-        for v in range(1, V + 1):
-            # best hyperparameters based on IBS
-            p = run_fold2(
-                v=v, man=man, times_abs=times, data_dir=data_dir, out_root=out_root,
-                dataset=args.dataset, model=args.model, seed_base=args.seed,
-                max_epochs=args.max_epochs, patience=args.patience, cause_of_interest = args.cause_of_interest,
-                HP_GRID = HP_GRID, 
-                # shap stuff
-                do_cifshap_t=False,
-                cifshap_bg_size=50,
-                cifshap_n_explain=25,
-                cifshap_time_idx=None,
-                cifshap_nsamples=100
-            )
-            # best hyperparameters based on their loss 
-            '''p = run_fold(
-                v=v, man=man, times_abs=times, data_dir=data_dir, out_root=out_root,
-                dataset=args.dataset, model=args.model, seed_base=args.seed,
-                max_epochs=args.max_epochs, patience=args.patience, HP_GRID = HP_GRID
-            )'''
-            paths.append(p)
-    else:
-        # Plot random curves when no training is set 
-        base = out_root / args.dataset / args.model
-        folds = sorted(base.glob("outer_*"))
-        print(f"{len(folds)} folds found in {base}")
-
-        plt.figure(figsize=(7, 5))
-        pick = None
-        cause_label = None
-
-        for fold in folds:
-            df = pd.read_parquet(fold / "cif.parquet")
-            if cause_label is None:
-                cause_label = sorted(df["cause"].unique())[0]
-            df_cause1 = df[df["cause"] == cause_label]
-            uids = df_cause1["row_id"].unique()
-            if pick is None:
-                pick = np.random.default_rng(args.seed).choice(uids, size=min(50, len(uids)), replace=False)
-            for rid in pick:
-                g = df_cause1[df_cause1["row_id"] == rid].sort_values("time")
-                plt.plot(g["time"], g["cif"], alpha=0.5)
-
-        if cause_label is None:
-            print("No CIF files found. Nothing to plot.")
-            return
-
-        plt.xlabel("time")
-        plt.ylabel(f"CIF (cause {cause_label})")
-        plt.title(f"{args.model} CIFs across folds — cause {cause_label}")
-        plt.ylim(0, 1)
-        plt.grid(True, alpha=0.3)
-        plt.tight_layout()
-        plt.show()
-
-if __name__ == "__main__":
-    main()

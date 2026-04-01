@@ -250,6 +250,10 @@ class ODESurvMultiple(nn.Module):
     def optimize(self, data_loader, n_epochs, logging_freq=10, data_loader_val=None,
                  max_wait=20):
         batch_size = data_loader.batch_size
+        # added this to keep track:
+        self.best_val_loss = None
+        self.best_epoch = None
+        self.last_val_loss = None
 
         if data_loader_val is not None:
             best_val_loss = np.inf
@@ -273,20 +277,25 @@ class ODESurvMultiple(nn.Module):
                 train_loss += loss.item()
 
             if epoch % logging_freq == 0:
-                #print(f"\tEpoch: {epoch:2}. Total loss: {train_loss:11.2f}")
+                print(f"\tEpoch: {epoch:2}. Total loss: {train_loss:11.2f}")
                 if data_loader_val is not None:
                     val_loss = 0
-                    for batch_idx, (x, t, k) in enumerate(data_loader_val):
-                        argsort_t = torch.argsort(t)
-                        x_ = x[argsort_t,:].to(self.odenet.device)
-                        t_ = t[argsort_t].to(self.odenet.device)
-                        k_ = k[argsort_t].to(self.odenet.device)
+                    self.eval()
+                    with torch.no_grad(): # to do this a bit faster
+                        for batch_idx, (x, t, k) in enumerate(data_loader_val):
+                            argsort_t = torch.argsort(t)
+                            x_ = x[argsort_t,:].to(self.odenet.device)
+                            t_ = t[argsort_t].to(self.odenet.device)
+                            k_ = k[argsort_t].to(self.odenet.device)
 
-                        loss = self.forward(x_,t_,k_)
-                        val_loss += loss.item()
-
+                            loss = self.forward(x_,t_,k_)
+                            val_loss += loss.item()
+                        
+                    #self.train()                    
                     if val_loss < best_val_loss:
                         best_val_loss = val_loss
+                        self.best_val_loss = best_val_loss
+                        self.best_epoch = int(epoch)
                         wait = 0
                         print(f"best_epoch: {epoch}")
                         torch.save(self.state_dict(), "low_")
@@ -298,9 +307,25 @@ class ODESurvMultiple(nn.Module):
                         self.load_state_dict(state_dict)
                         return
 
-                    #print(f"\tEpoch: {epoch:2}. Total val loss: {val_loss:11.2f}")
+                    print(f"\tEpoch: {epoch:2}. Total val loss: {val_loss:11.2f}")
         if data_loader_val is not None:
-            #print("loading low_")
+            print("loading low_")
             state_dict = torch.load("low_")
             self.load_state_dict(state_dict)
             return
+        
+    # adding this method that allow us to evaluate the loss under any set (for validation loss)
+    def evaluate_loss(self, data_loader):
+        total_loss = 0.0
+        
+        with torch.no_grad():
+            for x, t, k in data_loader:
+                argsort_t = torch.argsort(t)
+                x_ = x[argsort_t, :].to(self.odenet.device)
+                t_ = t[argsort_t].to(self.odenet.device)
+                k_ = k[argsort_t].to(self.odenet.device)
+
+                loss = self.forward(x_, t_, k_)
+                total_loss += loss.item()
+
+        return float(total_loss)
