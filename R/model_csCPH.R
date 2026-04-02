@@ -55,7 +55,7 @@ register_cr_model(
         newdata = x_new,
         times   = times,
         cause   = k, 
-        product.limit = FALSE
+        product.limit = TRUE
       )
 
       out[, j, ] <- as.matrix(pj)
@@ -121,6 +121,7 @@ register_cr_model(
     supports     = "CIF",
     extracts_coefficients = TRUE,
     extracts_importance = TRUE, 
+    extracts_cifshap_t = TRUE,
     needs_tuning = FALSE,
     default_grid = function() tibble::tibble() 
   )
