@@ -118,7 +118,7 @@ register_cr_model(
   #   do.call(rbind, res)
   # }
   
-  extract_importance <- function(fit_obj) {
+  extract_coefficients <- function(fit_obj) {
     vi <- randomForestSRC::vimp(fit_obj$fit) # permutation VIMP post-fit
     m  <- as.matrix(vi$importance)# rows=features, cols=event.1,event.2,...
     
@@ -135,8 +135,26 @@ register_cr_model(
       )
     }))
   },
+  extract_importance = function(
+    fit_obj, x_te, t_te, e_te, times,
+    causes, cause_of_interest, seed, n_repeats = 5L
+  ) {
+    extract_perm_ibs(
+      mdl = get_cr_model("RSF"),
+      fit_obj = fit_obj,
+      x_te = x_te,
+      t_te = t_te,
+      e_te = e_te,
+      times = times,
+      causes = causes,
+      cause_of_interest = cause_of_interest,
+      n_repeats = n_repeats,
+      seed = seed
+    )
+  },
+  
   extract_cifshap_t = function(fit_obj, x_background, x_explain, times,
-                               cause_of_interest, nsamples = 100, seed = 1) {
+                               cause_of_interest, nsamples = 100, seed = 1, ...) {
     extract_cifshap_t_kernel(
       mdl = get_cr_model("RSF"),
       fit_obj = fit_obj,
@@ -145,14 +163,17 @@ register_cr_model(
       times = times,
       cause_of_interest = cause_of_interest,
       nsamples = nsamples,
-      seed = seed
+      seed = seed,
+      ...
     )
   },
+  
   
   info = function() list(
     name = "Random Survival Forest (CR) — randomForestSRC::rfsrc",
     supports = "CIF",
     needs_tuning = TRUE,
+    extracts_coefficients = TRUE,
     extracts_importance = TRUE,
     extracts_cifshap_t = TRUE,
     imputation = "na.impute",

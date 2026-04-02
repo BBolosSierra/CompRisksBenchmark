@@ -403,7 +403,7 @@ CalibrationPlot <- function(model_name=NULL,
                             data, 
                             time, 
                             status, 
-                            tau, 
+                            tau,
                             cause=1, 
                             cens.code=0,
                             loess_smoothing = TRUE, 
@@ -415,7 +415,7 @@ CalibrationPlot <- function(model_name=NULL,
   if (predictions.type == "survival") {predictions = 1-predictions}
   
   tau <- as.numeric(tau)
-  
+  #print(tau)
   # predictions to matrix
   if (is.null(dim(predictions))) {
     # vector
@@ -438,10 +438,10 @@ CalibrationPlot <- function(model_name=NULL,
   levels <- seq_along(unique(status)) - 1
   obj <- summary(survival::survfit(
     survival::Surv(time, factor(status, levels = levels)) ~ 1,
-    data = data), times = horizon)
+    data = data), times = tau)
   
   aj <- list("obs" = obj$pstate[, cause + 1], "se" = obj$std.err[, cause + 1])
-  
+  #browser()
   horizon_idx <- which.min(abs(tau - horizon))
                            
   OE <- aj$obs / mean(pred_mat[,horizon_idx])
@@ -930,466 +930,62 @@ score_from_rmlt <- function(rmlt, test, times, causes,
   if (comp_pec) out_list$cause_cindex_pec <- cause_cindex_pec
   out_list
 }
-## Calculate the censoring probabilities
-## Using prodlim
-## Controlling for competing risks
-## No covariates in this function
-censor.prob.KM <- function(time, status, cens.code){
-  tmp <- data.frame(time=time)
-  # Sets the value in status equal to cens.code to 0, the rest to 1
-  # Controlling for competing risks in censoring status
-  tmp$censor.status <- ifelse(status == cens.code, 0, 1) # Not handled in riskRegression with cmprsks
-  time.max = ceiling(max(time))
-  # Fit prodlim, reversed non-parametric survival KM
-  # Switches the censoring status to estimate censoring distribution
-  fit = prodlim::prodlim(formula=Surv(time,censor.status)~1,
-                         data=tmp,
-                         reverse=TRUE)
-  # Predict weights at specific times
-  prob = stats::predict(fit,
-                        #times=seq(0,time.max,0.1), # switch for: tmp$time ?
-                        times = sort(unique(time)), # change to this because of exploding times
-                        level.chaos=1,
-                        mode="matrix",
-                        type="surv")
-  
-  out <- cbind(sort(unique(time)), prob)
-  
-  out <- na.omit(out)
-  
-  return(out)
-}
 
-## Calculate the censoring probabilities
-## Using prodlim
-## Controlling for competing risks
-## No covariates in this function
-censor.prob.KM.individual <- function(time, status, cens.code, predictions){
-  tmp <- data.frame(time=time, status=status, predictions = predictions)
-  # Sets the value in status equal to cens.code to 0, the rest to 1
-  # Controlling for competing risks in censoring status
-  tmp$censor.status <- ifelse(status == cens.code, 0, 1) # Not handled in riskRegression with cmprsks
-  # create id 
-  rownames(tmp)<- 1:length(time)
-  time.max = ceiling(max(time))
-  # We need to consider that the prodlim needs ordering 
-  tmp <- tmp[order(tmp$time),]
-  # Fit prodlim, reversed non-parametric survival KM
-  # Switches the censoring status to estimate censoring distribution
-  fit = prodlim::prodlim(formula=Surv(time,censor.status)~1,
-                         data=tmp,
-                         reverse=TRUE)
-  # Predict weights at subject specific times
-  ipcw.subject.times = prodlim::predictSurvIndividual(fit,lag=0)
+ibs_permutation_r <- function(
+    cif_mat,
+    e_va,
+    t_va,
+    times,
+    cause,
+    time_col = "time",
+    status_col = "event",
+    cens.method = "ipcw",
+    cens.model = "km",
+    cens.code = 0,
+    quiet = TRUE
+) {
+  suppressPackageStartupMessages({
+    library(riskRegression)
+  })
   
-  tmp$ipcw.subject.times <- ipcw.subject.times
-  
-  return(tmp)
-}
-
-### My own functions although we are using 
-### well-established metrics for the benchmark. 
-WeightedBrierScore <- function(predictions, 
-                               tau, 
-                               time, 
-                               status, 
-                               cause, 
-                               cens.code, 
-                               cmprsk = FALSE){
-  
-  # Allow vector of taus and corresponding prediction columns with minimal changes
-  # If predictions is a vector, coerce to a one-column matrix
-  if (is.vector(predictions)) {
-    predictions <- matrix(as.numeric(predictions), ncol = 1L)
-  } else {
-    predictions <- as.matrix(predictions)
+  cif_mat <- as.matrix(cif_mat)
+  times <- as.numeric(times)
+  ord <- order(times)
+  browser
+  if (any(ord != seq_along(times))) {
+    times <- times[ord]
+    cif_mat <- cif_mat[, ord, drop = FALSE]
   }
-  tau <- as.numeric(tau)
-  # If a single column of predictions is provided with multiple taus, recycle that column
-  if (ncol(predictions) == 1L && length(tau) > 1L) {
-    predictions <- matrix(predictions[, 1L], nrow = length(predictions), ncol = length(tau))
-  }
-  if (ncol(predictions) != length(tau)) {
-    stop("Number of columns in 'predictions' must match length(tau).")
-  }
+
+  test <- data.frame(
+    time = as.numeric(t_va),
+    event = as.integer(e_va)
+  )
+  names(test) <- c(time_col, status_col)
   
-  # Extract the censoring probabilities
-  G <- censor.prob.KM(time = time, 
-                      status = status, 
-                      cens.code = cens.code)
-  # Order by id 
-  #G <- as.numeric(as.matrix(G[order(G$id),]))
-  #G <- G[, -ncol(G)]
+  f <- as.formula(sprintf("Hist(%s, %s) ~ 1", time_col, status_col))
   
-  # Create an empty vector for weights
-  n <- nrow(predictions)
-  # W <- rep(0, n)  # not used downstream; keep comment but avoid unused var
+  model_name <- paste0("cif_cause_", as.integer(cause))
   
-  # Prepare outputs over possibly multiple taus
-  BS_we_all <- numeric(length(tau))
-  n_risk_all <- integer(length(tau))
+  sc <- riskRegression::Score(
+      object = setNames(list(cif_mat), model_name),
+      formula = f,
+      data = test,
+      metrics = "brier",
+      summary = "ibs",
+      times = times,
+      cause = as.integer(cause),
+      cens.method = cens.method,
+      cens.model = cens.model,
+      cens.code = cens.code,
+      split.method = "none",
+      se.fit = FALSE,
+      conf.int = FALSE,
+      progress.bar = FALSE,
+      verbose = 0,
+      censoring.save.memory = TRUE,
+      keep = NULL,
+      plots = NULL)
   
-  # Loop over evaluation times tau (supports vector taus)
-  for (jj in seq_along(tau)) {
-    tau_j <- tau[jj]
-    p_j   <- predictions[, jj]
-    
-    # Binary indicator for individuals still at risk at tau
-    Y_tilde <- (time > tau_j)
-    
-    # Binary indicator for individuals experiencing the event of interest by tau
-    Y_true <- (time <= tau_j & status == cause)
-    
-    # Create a residuals vector for the weighted Brier score
-    residuals <- rep(0, n)
-    
-    for (i in 1:n) {
-      # Get the index of censoring time greater or equal than the individual's observed time
-      indx1 <- which(G[, 1] >= time[i])
-      # Get the index of time points greater or equal than evaluation time
-      indx2 <- which(G[, 1] >= tau_j)
-      
-      # Calculate G1: censoring probabilities just before observed times T
-      G1 <- if (length(indx1) > 0) G[indx1[1], 2] else 1
-      
-      # Calculate G2: censoring probabilities at tau or greater
-      G2 <- if (length(indx2) > 0) G[indx2[1], 2] else 1
-      
-      if (cmprsk) {
-        # Handle weights and residuals considering competing risks
-        if (status[i] == cause && time[i] <= tau_j) {
-          # Case 1: Event of interest occurs before tau
-          # W[i] <- 1 / G1
-          # Where the true outcome is 1, therefore penalizing far from 1 predictions
-          residuals[i] <- (1 - p_j[i])^2 / G1
-        } else if (status[i] != cause && status[i] != cens.code && time[i] <= tau_j) {
-          # Case 2: Competing risks before tau
-          # W[i] <- 1 / G1
-          residuals[i] <- (p_j[i]^2) / G1
-        } else if (status[i] == cens.code && time[i] <= tau_j) {
-          # Case 3: Censored before tau
-          # W[i] <- 0
-          residuals[i] <- 0
-        } else if (time[i] > tau_j) {
-          # Case 4: Event or censoring after tau
-          # W[i] <- 1 / G2
-          residuals[i] <- (p_j[i]^2) / G2
-        }
-      } else {
-        # Handle weights and residuals ignoring competing risks
-        if (time[i] <= tau_j && status[i] == cause) {
-          # Case 1: Event occurs before tau
-          # W[i] <- 1 / G1
-          residuals[i] <- (1 - p_j[i])^2 / G1
-        } else if (time[i] <= tau_j && status[i] == cens.code) {
-          # Case 2: Censored before tau
-          # W[i] <- 0
-          residuals[i] <- 0
-        } else if (time[i] > tau_j) {
-          # Case 3: Event or censoring after tau
-          # W[i] <- 1 / G2
-          residuals[i] <- (p_j[i]^2) / G2
-        }
-      }
-    }
-    
-    # Normalize residuals to compute the weighted Brier score
-    BS_we_all[jj] <- mean(residuals)
-    n_risk_all[jj] <- sum(Y_tilde)
-  }
-  
-  return(list(weighted.brier.score = BS_we_all,
-              tau = tau,
-              n = n,
-              n.risk = n_risk_all))
+  as.numeric(ibs_val <- tail(sc$Brier$score[model == model_name, IBS], 1))
 }
-
-
-IntegratedBrierScore <- function(prediction_matrix,
-                                 taus,
-                                 time,
-                                 status,
-                                 cause, 
-                                 cens.code, 
-                                 cmprsk){
-  
-  # Number of times evaluated the brier score
-  nt <- dim(prediction_matrix)[2]
-  # Initialize a empty vector for brier scores
-  # Loop through array
-  # Rows: individuals, Columns: time points
-  bs <-  WeightedBrierScore(predictions = prediction_matrix,
-                            tau = taus,
-                            time =  time,
-                            status = status,
-                            cause = cause, 
-                            cens.code = cens.code, 
-                            cmprsk = cmprsk)$weighted.brier.score
-  # Calculate max and min time to normalize with respect to time interval
-  t.max = max(taus)
-  t.min = min(taus)
-  # Apply trapezoidal integration
-  ibs <- trapezoidal.integration(taus, bs)/(t.max - t.min)
-  # Average across time points
-  ibs_mean <- mean(bs)
-  
-  return(list(integrated.brier.score = ibs,
-              average.brier.score = ibs_mean,
-              weighted.brier.score = bs,
-              taus = taus))
-}
-
-
-### our own implementation for calibration
-# so we have multiple method options
-# Only used to compare pseudovals vs subdistribution
-# CalibrationPlot2 <- function(model_name=NULL,
-#                             predictions, # any model CIF or S predictions
-#                             data,
-#                             time,
-#                             status,
-#                             tau,
-#                             cause=1,
-#                             cens.code=0,
-#                             predictions.type = c("CIF", "survival"), # only ready for cmprsk
-#                             method = c("quantiles", "pseudovalues", "subdistribution"),
-#                             #kernel.smoothing = TRUE,
-#                             bandwidth = NULL,
-#                             quantiles=10,
-#                             n.knots = 5,
-#                             graph = TRUE) {
-# 
-#   if (missing(predictions.type) || is.null(predictions.type)) { stop("Error. Enter the type of predictions 'CIF' or 'survival'")}
-#   if (predictions.type == "survival") {predictions = 1-predictions}
-#   #browser()
-#   tau <- as.numeric(tau)
-# 
-#   # predictions to matrix
-#   if (is.null(dim(predictions))) {
-#     # vector
-#     if (length(tau) != 1L) {
-#       stop("If 'predictions' is a vector, 'tau' must have length 1.")
-#     }
-#     pred_mat <- cbind(predictions)
-#   } else {
-#     pred_mat <- as.matrix(predictions)
-#     if (ncol(pred_mat) != length(tau)) {
-#       stop("ncol(predictions) must equal length(tau).")
-#     }
-#   }
-#   plotFrames <- vector("list", length=length(tau))
-#   measures   <- vector("list", length=length(tau))
-#   graphs     <- vector("list", length=length(tau))
-# 
-#   for (i in seq_along(tau)){
-#     prediction = pred_mat[,i]
-#     eval_time = tau[i]
-# 
-#     # when all preds are the same value
-#     # occurs when tau is very small for instance...
-#     if (length(unique(na.omit(prediction))) <= 1L) {
-#       warning(sprintf(
-#         "CalibrationPlot: all predictions identical at tau = %g; skipping.",
-#         eval_time
-#       ))
-#       # save an empty measurement
-#       measures[[i]] <- data.frame(
-#         "tau" = eval_time,
-#         "ICI" = NA,
-#         "E50" = NA,
-#         "E90" = NA,
-#         "Emax" = NA,
-#         "RSB" = NA
-#       )
-#       next
-#     }
-# 
-#     # 1) Pseudovalue method
-#     if (method == "pseudovalues"){
-#       # 1.1 Calculate pseudovalues with prodlim
-#       margForm <- prodlim::Hist(time, status,
-#                                 cens.code=cens.code)~1
-#       margFit  <- prodlim::prodlim(margForm,data=data)
-# 
-#       pseudo   <- prodlim::jackknife(margFit,
-#                                      cause=cause,
-#                                      times=eval_time)
-# 
-#       # Alternatively with pseudoci
-#       #cause_col <-  paste0("cause", cause)
-#       #pseudo <- pseudo::pseudoci(time, status, tmax=tau)$pseudo[[cause_col]]
-# 
-#       # 1.2 Nearest neighbors kernel smoothing with prodlim
-#       #predictions<- round(p,2)
-#       # prediction <- na.omit(prediction)
-#       # bw <- bandwidth
-#       # if (is.null(bandwidth)) {
-#       #   bw <- prodlim::neighborhood(prediction, bandwidth)$bandwidth
-#       # }
-#       # nbh <- prodlim::meanNeighbors(x=prediction,y=pseudo,bandwidth=bw)
-#       # plotFrames[[i]] <- data.frame(pred=nbh$uniqueX,obs=nbh$averageY)
-#       # # Next step: Alternative for neareast neighbours ?
-# 
-#       keep <- !is.na(prediction) & !is.na(pseudo)
-#       if (sum(keep) < 5L) {
-#         warning(sprintf(
-#           "CalibrationPlot (pseudovalues): <5 non-missing points at tau = %g; skipping.",
-#           eval_time
-#         ))
-#         next
-#       }
-#       pred_use   <- as.numeric(prediction[keep])
-#       pseudo_use <- as.numeric(pseudo[keep])
-# 
-#       x <- pred_use
-#       y <- pseudo_use
-# 
-#       # adding a small value to avoid label error due to ties
-#       # error occurrs when many patients have the same prediction...
-#       # this is adding a tiny perturbation
-#       if (length(unique(x)) < length(x)) {
-#         x <- jitter(x, factor = 1e-6)
-#       }
-# 
-#       bw <- bandwidth
-#       if (is.null(bandwidth)) {
-#         bw <- prodlim::neighborhood(x, bandwidth)$bandwidth
-#       }
-# 
-#       nbh <- prodlim::meanNeighbors(x = x, y = y, bandwidth = bw)
-# 
-#       plotFrames[[i]] <- data.frame(
-#         pred = nbh$uniqueX,
-#         obs  = nbh$averageY
-#       )
-#       # 1.3 Smooth using LOESS instead of prodlim::meanNeighbors
-#       # df_smooth <- data.frame(pred = pred_use, obs = pseudo_use)
-#       #
-#       # span_val <- if (is.null(bandwidth)) 0.75 else bandwidth
-#       #
-#       # fit_loess <- tryCatch(
-#       #   stats::loess(obs ~ pred, data = df_smooth, span = span_val),
-#       #   error = function(e) {
-#       #     warning(sprintf(
-#       #       "CalibrationPlot (pseudovalues): loess() failed at tau = %g: %s; skipping.",
-#       #       eval_time, conditionMessage(e)
-#       #     ))
-#       #     return(NULL)
-#       #   }
-#       # )
-#       # if (is.null(fit_loess)) next
-#       #
-#       # grid_pred <- seq(min(pred_use), max(pred_use), length.out = 100)
-#       # sm_obs    <- stats::predict(fit_loess, newdata = data.frame(pred = grid_pred))
-#       #
-#       # plotFrames[[i]] <- data.frame(
-#       #   pred = grid_pred,
-#       #   obs  = sm_obs
-#       # )
-# 
-#       # 2) Quantiles method
-#     } else if (method == "quantiles") {
-#       # Create levels of intervals for predicted risk
-#       pcut <- cut(prediction,quantiles,include.lowest=TRUE)
-#       # Calculate the mean per each of level
-#       Pred=tapply(prediction,pcut,mean)
-#       # Levels as dataset
-#       newdata=data.frame(pcut=levels(pcut))
-#       # Fit prodlim. Discrete predictor variable: pcut
-#       qfit <- prodlim::prodlim(formula = prodlim::Hist(time,
-#                                                        status,
-#                                                        cens.code) ~ pcut, data = data)
-# 
-#       # Observed risk
-#       obs = stats::predict(qfit, newdata = data.frame(pcut=levels(pcut)),
-#                            cause=cause,
-#                            mode="matrix",
-#                            times=eval_time,
-#                            type="cuminc") ### what if survival?
-# 
-#       # Dataframe with both observed and predicted
-#       plotFrames[[i]]=data.frame(pred=tapply(prediction,pcut,mean),
-#                                  obs=obs)
-# 
-#       #3) Subdistribution hazard method
-#     } else if (method == "subdistribution"){
-#       ### to avoid inf,na
-#       eps <- 1e-6
-#       prediction_clamped <- pmin(pmax(prediction, eps), 1 - eps)
-#       cll_pred <- log(-log(1 - prediction_clamped))
-# 
-#       # Complementary log-log
-#       ## attempt spline + FGR in a try()
-#       res <- try({
-#         # Splines
-#         basis           <- splines::ns(cll_pred, df = n.knots + 1)
-#         colnames(basis) <- paste0("basisf_", colnames(basis))
-#         cols            <- colnames(basis)
-#         basis           <- cbind.data.frame(basis, time)
-#         basis$status    <- status
-# 
-#         # Calibrate
-#         calib_fgr <- riskRegression::FGR(
-#           formula = reformulate(response = "prodlim::Hist(time, status)",
-#                                 termlabels = cols),
-#           cause   = cause,
-#           data    = basis
-#         )
-# 
-#         data.frame(
-#           pred = prediction,
-#           obs  = predict(calib_fgr, times = eval_time, newdata = basis)
-#         )
-#       }, silent = TRUE)
-# 
-#       if (inherits(res, "try-error")) {
-#         warning(sprintf(
-#           "CalibrationPlot: FGR spline calibration failed at tau = %g (cause %d): %s",
-#           eval_time, cause, attr(res, "condition")$message
-#         ))
-# 
-#         ## define NA calibration curve here
-#         plotFrames[[i]] <- data.frame(
-#           pred = rep(NA_real_, length(prediction)),
-#           obs  = rep(NA_real_, length(prediction))
-#         )
-#       } else {
-#         plotFrames[[i]] <- res
-#       }
-#       
-#     ### outside the ifs
-#     } else {
-#       stop("Error. Enter a method to calculate the approximation to observed values. The options are 'pseudovalues', 'quantiles' or 'subdistribution'.")
-#     }
-# 
-#     # Calculate the error
-#     error <- plotFrames[[i]]$pred - plotFrames[[i]]$obs
-#     # Compute the numerical measures
-#     measures[[i]] <- data.frame(
-#       tau  = eval_time,
-#       ICI  = mean(abs(error), na.rm = TRUE),
-#       E50  = suppressWarnings(unname(quantile(abs(error), 0.5, na.rm = TRUE))),
-#       E90  = suppressWarnings(unname(quantile(abs(error), 0.9, na.rm = TRUE))),
-#       Emax = max(abs(error), na.rm = TRUE),
-#       RSB = sqrt(mean(error^2, na.rm = TRUE))
-#     )
-#     # Plot and Fit a LOESS smooth curve to the pseudo-values vs predicted CIFs
-#     if (graph == TRUE) {
-#       graphs[[i]] <- ggplot(plotFrames[[i]], aes(x = pred, y = obs)) +
-#         #geom_smooth(method = "loess", color = "blue") +
-#         geom_point(alpha = 0.5) +
-#         geom_abline(slope = 1, intercept = 0, linetype = "dashed", color = "red") +
-#         labs(
-#           x = "Predicted",
-#           y = paste0("Observed (", method, ")"),
-#           title =  paste0(model_name, " Calibration plot for ", predictions.type, " with ", method, " at time ", round(eval_time, 1)),
-#         ) +
-#         theme_minimal()
-# 
-#     } else {
-#       graphs[[i]] <- NULL
-#     }
-#   }
-#   return(list(graphs=graphs, values = plotFrames, calib.measures=measures))
-# }
-

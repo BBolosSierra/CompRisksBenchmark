@@ -1,0 +1,137 @@
+---
+title: "conformal_splits"
+output: html_document
+date: "2026-04-02"
+---
+
+
+```{r}
+library(Hmisc)
+library(prodlim)
+library(survival)
+library(purrr)
+library(tibble)
+library(data.table)
+library(ggplot2)
+library(pseudo)
+library(arrow)
+library(ggpointdensity)
+library(scales)
+```
+
+
+```{r}
+source("../R/utils.R")
+source("../R/registry.R")
+source("../R/model_FGR.R")
+source("../R/model_FGRP.R")
+source("../R/model_RSF.R")
+source("../R/model_csCPH.R")
+source("../R/nested_cv.R")
+source("../R/metrics.R")
+```
+
+
+```{r}
+mb <- read.csv("../Datasets/METABRIC.csv")
+
+hist(mb$OS_MONTHS, breaks=100)
+```
+
+```{r}
+tmax = max(mb$OS_MONTHS)
+tmin = min(mb$OS_MONTHS)
+# generate sequence
+times <- seq(tmin, tmax, 15)
+# removing the last time to avoid issues when evaluating in particular folds
+times <- times[seq_len(length(times)-6)]
+
+length(times)
+```
+
+```{r}
+mb
+```
+
+
+```{r}
+create_nested_splits_with_calibration(
+  df          = mb,
+  time_col    = "OS_MONTHS",
+  event_col   = "VITAL_STATUS",
+  id_col      = "patientId",
+  out_dir     = "../BenchResults/METABRIC_conformal",
+  outer_folds = 5,
+  inner_folds = 3,
+  seed        = 123,
+  times       = times
+)
+```
+
+
+```{r}
+train1 <- as.data.frame(arrow::read_parquet("../BenchResults/METABRIC_conformal/outer_1/train.parquet"))
+test1  <- as.data.frame(arrow::read_parquet("../BenchResults/METABRIC_conformal/outer_1/test.parquet"))
+calib1 <- as.data.frame(arrow::read_parquet("../BenchResults/METABRIC_conformal/outer_1/calib.parquet"))
+```
+
+
+```{r}
+table(train1$event)
+table(test1$event)
+table(calib1$event)
+```
+```{r}
+all(mb$patientId %in% c(train1$row_id, test1$row_id, calib1$row_id))
+
+length(intersect(train1$row_id, test1$row_id)) == 0
+length(intersect(train1$row_id, calib1$row_id)) == 0
+length(intersect(test1$row_id, calib1$row_id)) == 0
+```
+
+```{r}
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/METABRIC_conformal",
+  model_key = "csCPH",
+  grid      = NULL,
+  seed      = 123
+)
+```
+```{r}
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/METABRIC",
+  model_key = "FGR",
+  grid      = NULL,
+  seed      = 123
+)
+```
+```{r}
+lambda_seq <- exp(seq(log(1), log(1e-4), length.out = 30)) 
+
+grid_list <- list(
+  lambda_seq = lambda_seq,
+  penalty = "RIDGE"
+)
+
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/METABRIC",
+  model_key = "FGRP",
+  grid      = grid_list,
+  seed      = 123
+)
+```
+```{r}
+grid_list <- list(
+  ntree     = c(300, 600),
+  nodesize  = c(5, 15),
+  splitrule = "logrankCR"
+)
+
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/METABRIC",
+  model_key = "RSF",
+  grid      = grid_list,
+  seed      = 123, 
+)
+```
+

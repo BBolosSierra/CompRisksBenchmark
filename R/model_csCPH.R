@@ -7,7 +7,7 @@ register_cr_model(
   key = "csCPH",
   
   ## First action is to fit the model
-  fit = function(x, y_time, y_event, args = list()) {
+  fit = function(x, y_time, y_event, args = list(), ...) {
     x       <- as.data.frame(x)
     y_time  <- as.numeric(y_time)
     y_event <- as.integer(as.character(y_event))
@@ -38,7 +38,7 @@ register_cr_model(
   },
   
   ## Second action is to predict the CIF
-  predict_cif = function(fit_obj, x_new, times) {
+  predict_cif = function(fit_obj, x_new, times, ...) {
     
     x_new <- as.data.frame(x_new)
     times <- as.numeric(times)
@@ -64,7 +64,7 @@ register_cr_model(
     out
   },
   
-  extract_importance = function(fit_obj) {
+  extract_coefficients = function(fit_obj) {
     
     res <- lapply(seq_along(fit_obj$causes), function(i) {
 
@@ -84,9 +84,43 @@ register_cr_model(
     do.call(rbind, res)
   },
   
+  extract_importance = function(
+    fit_obj, x_te, t_te, e_te, times,
+    causes, cause_of_interest, seed, n_repeats = 5L
+  ) {
+    extract_perm_ibs(
+      mdl = get_cr_model("csCPH"),
+      fit_obj = fit_obj,
+      x_te = x_te,
+      t_te = t_te,
+      e_te = e_te,
+      times = times,
+      causes = causes,
+      cause_of_interest = cause_of_interest,
+      n_repeats = n_repeats,
+      seed = seed
+    )
+  },
+  
+  extract_cifshap_t = function(fit_obj, x_background, x_explain, times,
+                               cause_of_interest, nsamples = 100, seed = 1, ...) {
+    extract_cifshap_t_kernel(
+      mdl = get_cr_model("csCPH"),
+      fit_obj = fit_obj,
+      x_background = x_background,
+      x_explain = x_explain,
+      times = times,
+      cause_of_interest = cause_of_interest,
+      nsamples = nsamples,
+      seed = seed, ...
+    )
+  },
+  
   info = function() list(
     name         = "Cause-specific Cox PH — riskRegression::CSC",
     supports     = "CIF",
+    extracts_coefficients = TRUE,
+    extracts_importance = TRUE, 
     needs_tuning = FALSE,
     default_grid = function() tibble::tibble() 
   )

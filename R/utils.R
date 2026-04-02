@@ -262,7 +262,7 @@ create_nested_splits_with_calibration <- function(df,
     arrow::write_parquet(train %>% dplyr::select(time, event, dplyr::all_of(feature_cols), row_id),
                          file.path(out_v_dir, "train.parquet"))
     arrow::write_parquet(calib %>% dplyr::select(time, event, dplyr::all_of(feature_cols), row_id),
-                         file.path(out_v_dir, "calibration.parquet"))
+                         file.path(out_v_dir, "calib.parquet"))
     arrow::write_parquet(test %>% dplyr::select(time, event, dplyr::all_of(feature_cols), row_id),
                          file.path(out_v_dir, "test.parquet"))
     
@@ -759,7 +759,7 @@ build_store_paths_r <- function(out_dir, model, fold) {
 
 
 # save cifs in R
-save_cif_r <- function(out_dir, cif, times, row_ids, causes) {
+save_cif_r <- function(out_dir, cif, times, cause_of_interest, optimised_on = NULL, row_ids, causes, split = "test") {
   n <- dim(cif)[1]
   K <- dim(cif)[2]
   Tm <- dim(cif)[3]
@@ -771,12 +771,23 @@ save_cif_r <- function(out_dir, cif, times, row_ids, causes) {
     cif    = as.vector(cif)
   )
   
+  split_tag <- if (split == "calib") "_calib" else ""
+  
   if (!dir.exists(out_dir)) dir.create(out_dir, recursive = TRUE)
-  arrow::write_parquet(df, file.path(out_dir, "cif.parquet"))
+  
+  if (is.null(optimised_on)) {
+    arrow::write_parquet(df, file.path(out_dir, sprintf("cif%s_cause_of_interest_%s.parquet",
+                                                        split_tag, cause_of_interest)))
+  } else {
+    arrow::write_parquet(df, file.path(out_dir, sprintf("cif%s_cause_of_interest_%s_opt_%s.parquet",
+                                                        split_tag, cause_of_interest, optimised_on))
+    )
+  }
+  
 }
 
 
-plot_importance <- function(out_root,
+plot_coefficients <- function(out_root,
                             dataset,
                             model = "FGRP",
                             outer_folds = 5,
@@ -796,6 +807,7 @@ plot_importance <- function(out_root,
   
   # fold-level importance: pool imputations within each outer fold
   fold_vals <- lapply(seq_len(outer_folds), function(v) {
+    
     fp <- file.path(base, sprintf("outer_%d", v), sprintf("best_coef_cause_%d.csv", cause))
     if (!file.exists(fp)) stop("Missing: ", fp)
     
@@ -817,10 +829,9 @@ plot_importance <- function(out_root,
       mutate(fold = v)
   }) %>% bind_rows()
  
-  # fill features missing in some folds with 0
   fold_vals <- fold_vals %>%
     tidyr::complete(col, fold = seq_len(outer_folds), fill = list(imp_fold = 0))
-  #  summary across folds
+
   summ <- fold_vals %>%
     group_by(col) %>%
     summarise(
@@ -839,7 +850,7 @@ plot_importance <- function(out_root,
     theme_bw() +
     labs(
       x = NULL,
-      y = paste0("pooled importance (", pool_folds, " across folds) \u00B1 SD"),
+      y = paste0("pooled coefficients (", pool_folds, " across folds) \u00B1 SD"),
       title = paste0(model, " cause ", cause,
                      " | within-fold pooling over imputations: ", pool_imputations)
     )
@@ -852,7 +863,94 @@ plot_importance <- function(out_root,
   invisible(list(summary = summ, fold_values = fold_vals, plot = p))
 }
 
-
+plot_importance <- function(out_root,
+                            dataset,
+                            model = "FGRP",
+                            outer_folds = 5,
+                            cause = 1,
+                            top = 30,
+                            pool_imputations = c("mean", "median"),
+                            pool_folds = c("mean", "median"),
+                            save_path = NULL) {
+  
+  pool_imputations <- match.arg(pool_imputations)
+  pool_folds       <- match.arg(pool_folds)
+  
+  pool_fun1 <- if (pool_imputations == "mean") mean else median
+  pool_fun2 <- if (pool_folds == "mean") mean else median
+  
+  base <- file.path(out_root, dataset, model)
+  
+  fold_vals <- lapply(seq_len(outer_folds), function(v) {
+    fp <- file.path(base, sprintf("outer_%d", v),
+                    sprintf("best_importance_cause_%d.rds", cause))
+    if (!file.exists(fp)) stop("Missing: ", fp)
+    
+    obj <- readRDS(fp)
+    if (!is.list(obj)) stop("Expected a list in: ", fp)
+    
+    df <- dplyr::bind_rows(obj)
+    
+    req <- c("cause", "col", "imprt")
+    miss <- setdiff(req, names(df))
+    if (length(miss)) stop("Missing columns in ", fp, ": ", paste(miss, collapse = ", "))
+    
+    df %>%
+      dplyr::mutate(
+        cause = as.integer(cause),
+        col   = as.character(col),
+        imprt = as.numeric(imprt)
+      ) %>%
+      dplyr::filter(cause == as.integer(cause)) %>%
+      dplyr::group_by(col) %>%
+      dplyr::summarise(
+        imp_fold = pool_fun1(imprt, na.rm = TRUE),
+        .groups = "drop"
+      ) %>%
+      dplyr::mutate(fold = v)
+  }) %>% dplyr::bind_rows()
+  
+  fold_vals <- fold_vals %>%
+    tidyr::complete(col, fold = seq_len(outer_folds), fill = list(imp_fold = 0))
+  
+  summ <- fold_vals %>%
+    dplyr::group_by(col) %>%
+    dplyr::summarise(
+      center = pool_fun2(imp_fold, na.rm = TRUE),
+      sd     = stats::sd(imp_fold, na.rm = TRUE),
+      .groups = "drop"
+    ) %>%
+    dplyr::mutate(abs_center = abs(center)) %>%
+    dplyr::arrange(dplyr::desc(abs_center)) %>%
+    dplyr::slice_head(n = top)
+  
+  p <- ggplot2::ggplot(summ, ggplot2::aes(x = reorder(col, abs_center), y = center)) +
+    ggplot2::geom_col() +
+    ggplot2::geom_errorbar(
+      ggplot2::aes(ymin = center - sd, ymax = center + sd),
+      width = 0.25
+    ) +
+    ggplot2::coord_flip() +
+    ggplot2::theme_bw() +
+    ggplot2::labs(
+      x = NULL,
+      y = paste0("pooled permutation importance (", pool_folds, " across folds) \u00B1 SD"),
+      title = paste0(model, " cause ", cause,
+                     " | within-fold pooling over imputations: ", pool_imputations)
+    )
+  
+  if (!is.null(save_path)) {
+    ggplot2::ggsave(
+      save_path, p,
+      width = 10,
+      height = max(4, 0.25 * nrow(summ)),
+      dpi = 200
+    )
+  }
+  
+  print(p)
+  invisible(list(summary = summ, fold_values = fold_vals, plot = p))
+}
 
 summarize_out_of_sample <- function(results, num_causes, times) {
   tab <- list()
@@ -943,8 +1041,9 @@ plot_out_of_sample <- function(agg, metrics = c("bs", "ibs", "auc", "cidx_pec", 
 
   for (metric in metrics) {
     
-    if (metric %in% c("bs", "auc", "cidx_pec", "cidx_survM", "ICI", "E50", "E90", "Emax", "RSB")) ylimit <- c(0, 1)
-
+    if (metric %in% c("auc", "cidx_pec", "cidx_survM", "ICI", "E50", "E90", "Emax", "RSB")) ylimit <- c(0, 1)
+    if (metric %in% c("bs", "ibs")) ylimit <- c(0, 0.25)
+    
     df <- agg[[metric]]
     # if cause no given then the cause 1 
     if (!is.null(cause)) df <- df[df$cause == cause, , drop = FALSE]
@@ -1168,7 +1267,148 @@ compute_rmlt_from_cif <- function(out,
   colnames(res) <- paste0("cause_", seq_len(K))
   res
 }
-
+# modified from: https://github.com/KarlaMonterrubioG/CompRisksVignettes/blob/035f3b38fc413676739c591c477173eb8447808e/Source/Predictions.Rmd#L113
+plot_models_corr <- function(data_root,
+                             dataset,
+                             python_models = c("DeSurv", "DeepHit"),
+                             r_models = c("FGR", "RSF", "FGRP", "csCPH"),
+                             outer_folds,
+                             t_plot,
+                             cause_of_interest = 1,
+                             optimise_target = NULL,
+                             optimise_t = NULL,
+                             id_col = "row_id",
+                             value_col = "cif",
+                             file_out = NULL,
+                             width = 12,
+                             height = 12) {
+  if (!requireNamespace("arrow", quietly = TRUE)) stop("Install 'arrow'.", call. = FALSE)
+  if (!requireNamespace("GGally", quietly = TRUE)) stop("Install 'GGally'.", call. = FALSE)
+  if (!requireNamespace("ggplot2", quietly = TRUE)) stop("Install 'ggplot2'.", call. = FALSE)
+  
+  if (!is.null(optimise_target) &&
+      optimise_target %in% c("BS", "bs", "brier") &&
+      !is.null(optimise_t)) {
+    optimised_on <- paste0("_opt_bs_", optimise_t)
+  } else {
+    optimised_on <- ""
+  }
+  
+  models <- c(r_models, python_models)
+  models <- models[!is.na(models)]
+  if (length(models) < 2) stop("Need at least 2 models.", call. = FALSE)
+  
+  fold_frames <- vector("list", outer_folds)
+  
+  for (model in models) {
+    fold_dir <- file.path(data_root, dataset, model)
+    
+    for (v in seq_len(outer_folds)) {
+      cif_path <- file.path(
+        fold_dir, sprintf("outer_%d", v),
+        sprintf("cif_cause_of_interest_%d%s.parquet", cause_of_interest, optimised_on)
+      )
+      
+      test_path <- file.path(data_root, dataset, sprintf("outer_%d", v), "test.parquet")
+      
+      df_cif  <- arrow::read_parquet(cif_path)
+      df_test <- arrow::read_parquet(test_path)
+      
+      if (!all(c("time", "cause", value_col) %in% names(df_cif))) {
+        stop(sprintf("Missing required columns in %s", cif_path), call. = FALSE)
+      }
+      if (!("row_id" %in% names(df_test))) {
+        stop(sprintf("test.parquet must contain row_id (%s).", test_path), call. = FALSE)
+      }
+      
+      times  <- sort(unique(df_cif$time))
+      causes <- sort(unique(df_cif$cause))
+      n  <- nrow(df_test)
+      K  <- length(causes)
+      Tm <- length(times)
+      
+      cause_idx <- cause_of_interest
+      
+      if (!("row_id" %in% names(df_cif))) {
+        stopifnot(n * K * Tm == nrow(df_cif))
+        df_cif$row_id <- rep(df_test$row_id, each = Tm * K)
+      }
+      
+      if (model %in% python_models) {
+        ord <- order(match(df_cif$row_id, df_test$row_id),
+                     df_cif$time, df_cif$cause)
+        df_cif <- df_cif[ord, , drop = FALSE]
+        stopifnot(length(df_cif[[value_col]]) == n * K * Tm)
+        
+        out <- aperm(array(df_cif[[value_col]], dim = c(K, Tm, n)), c(3, 1, 2))
+        
+      } else if (model %in% r_models) {
+        out <- array(df_cif[[value_col]], dim = c(n, K, Tm))
+        
+      } else {
+        stop("Model not in lists", call. = FALSE)
+      }
+      
+      t_idx <- which.min(abs(times - t_plot))
+      pred_vec <- out[, cause_idx, t_idx]
+      
+      if (is.null(fold_frames[[v]])) {
+        fold_frames[[v]] <- data.frame(
+          .key = paste0("outer", v, "_", seq_len(n)),
+          row_id = df_test$row_id
+        )
+      }
+      
+      fold_frames[[v]][[model]] <- as.numeric(pred_vec)
+    }
+  }
+  pred_all <- do.call(rbind, fold_frames)
+  
+  rng <- range(as.matrix(pred_all[, models, drop = FALSE]), na.rm = TRUE)
+  
+  scatter_limitRange <- function(data, mapping, ...) {
+    ggplot2::ggplot(data = data, mapping = mapping, ...) +
+      ggpointdensity::geom_pointdensity(
+        ggplot2::aes(colour = ggplot2::after_stat(density)),
+        adjust = 0.7, size = 0.6
+      ) +
+      ggplot2::geom_abline(intercept = 0, slope = 1, linewidth = 0.4, alpha = 0.6) +
+      viridis::scale_color_viridis(option = "D", end = 0.95) +
+      ggplot2::scale_x_continuous(limits = rng) +
+      ggplot2::scale_y_continuous(limits = rng) +
+      ggplot2::theme_classic() +
+      ggplot2::theme(legend.position = "none")
+  }
+  
+  dens_limitRange <- function(data, mapping, ...) {
+    ggplot2::ggplot(data = data, mapping = mapping, ...) +
+      ggplot2::geom_density(..., col = "gray", fill = "gray") +
+      ggplot2::scale_x_continuous(limits = rng) +
+      ggplot2::theme_classic()
+  }
+  
+  p <- GGally::ggpairs(
+    pred_all,
+    columns = match(models, names(pred_all)),
+    progress = FALSE,
+    lower = list(continuous = scatter_limitRange),
+    diag  = list(continuous = dens_limitRange),
+    columnLabels = models
+  )
+  
+  if (is.null(file_out)) {
+    out_dir <- file.path(data_root, dataset)
+    file_out <- file.path(out_dir, sprintf("Comparison_predictions_t%s.pdf", t_plot))
+  }
+  
+  if (dir.exists(file_out)) {
+    file_out <- file.path(file_out, sprintf("Comparison_predictions_t%s.pdf", t_plot))
+  }
+  
+  ggplot2::ggsave(file_out, plot = p, device = "pdf", width = width, height = height)
+  
+  invisible(list(pred_all = pred_all, plot = p, file_out = file_out))
+}
 
 
 get_results <- function(data_root, 
@@ -1176,10 +1416,12 @@ get_results <- function(data_root,
                         dataset_prior_imputation = NULL,
                         python_models = NULL, 
                         r_models = NULL, 
+                        optimise_target = NULL,
+                        optimise_t = NULL,
                         outer_folds, 
                         horizon,
                         seed,
-                        cause_of_interest, 
+                        cause_of_interest = 1, 
                         sample_curves){
   
   res <- list()
@@ -1199,6 +1441,13 @@ get_results <- function(data_root,
   }
   
   models <- c(python_models, r_models)
+  if (optimise_target %in% c("BS", "bs", "brier") && !is.null(optimise_t)) {
+    optimised_on <- paste0("_opt_bs_", optimise_t)
+  } else if (optimise_target %in% c("ibs", "IBS") || is.null(optimise_target)){
+    optimised_on <- ""
+  } else {
+    optimised_on <- ""
+  }
   
   for (model in models) {
     fold_dir <- file.path(data_root, dataset, model)
@@ -1208,7 +1457,8 @@ get_results <- function(data_root,
     
     for (v in seq_len(outer_folds)) {
       cif_path <- file.path(fold_dir, sprintf("outer_%d", v),
-                            "cif.parquet")
+                            sprintf("cif_cause_of_interest_%d%s.parquet", 
+                                    cause_of_interest, optimised_on))
       if (!is.null(dataset_prior_imputation)){
         test_path <- file.path(data_root, dataset_prior_imputation, 
                                sprintf("outer_%d", v), "test.parquet")
@@ -1257,7 +1507,7 @@ get_results <- function(data_root,
             ),
             aes(time, cif, group = id)
           ) +
-            geom_line(color = "steelblue", alpha = 0.35, linewidth = 0.4) +
+            geom_line(alpha = 0.35, linewidth = 0.4) +
             coord_cartesian(ylim = c(0, 1)) +
             labs(
               x = "Time",
@@ -1283,7 +1533,7 @@ get_results <- function(data_root,
             ),
             aes(time, cif, group = id)
           ) +
-            geom_line(color = "steelblue", alpha = 0.35, linewidth = 0.4) +
+            geom_line(alpha = 0.35, linewidth = 0.4) +
             coord_cartesian(ylim = c(0, 1)) +
             labs(
               x = "Time",
@@ -1310,7 +1560,7 @@ get_results <- function(data_root,
                     #"cidx_pec", "cidx_survM", 
                     "calib_measures"),
         summary = c("ibs"),
-        cens.method = "ipcw", 
+        cens.method = "ipcw",
         cens.model = "km"
       )
       
@@ -1399,66 +1649,362 @@ get_results <- function(data_root,
        oes = oes)
 }
 
-
-
-extract_cifshap_t_kernel <- function(mdl, fit_obj,
-                                     x_background, x_explain, times,
-                                     cause_of_interest,
-                                     nsamples = 100, seed = 1) {
-  set.seed(seed)
+read_importance_one_fold <- function(base_dir, v, cause, pool_fun1 = mean) {
+  rds_fp  <- file.path(base_dir, sprintf("outer_%d", v),
+                       sprintf("best_importance_cause_%d.rds", cause))
+  json_fp <- file.path(base_dir, sprintf("outer_%d", v), "importance.json")
   
-  x_background <- as.data.frame(x_background)
-  x_explain <- as.data.frame(x_explain)
-  times <- as.numeric(times)
-  
-  p <- ncol(x_explain)
-  n_explain <- nrow(x_explain)
-  Tm <- length(times)
-  
-  feat_names <- colnames(x_explain)
-  if (is.null(feat_names)) feat_names <- paste0("V", seq_len(p))
-  
-  cause_idx <- match(as.integer(cause_of_interest), fit_obj$causes)
-  if (is.na(cause_idx)) {
-    stop("cause_of_interest not found in fit_obj$causes")
-  }
-  
-  shap_values <- array(NA_real_, dim = c(n_explain, p, Tm))
-  dimnames(shap_values) <- list(NULL, feat_names, as.character(times))
-  expected_values <- rep(NA_real_, Tm)
-  
-  for (tt in seq_along(times)) {
-    t0 <- times[tt]
+  if (file.exists(rds_fp)) {
+    obj <- readRDS(rds_fp)
+    df  <- dplyr::bind_rows(obj)
     
-    pred_fun <- function(object, newdata, ...) {
-      pred <- mdl$predict_cif(fit_obj, newdata, times = t0)
-      as.numeric(pred[, cause_idx, 1])
+    df %>%
+      dplyr::mutate(
+        cause = as.integer(cause),
+        col   = as.character(col),
+        imprt = as.numeric(imprt)
+      ) %>%
+      dplyr::filter(.data$cause == as.integer(cause)) %>%
+      dplyr::group_by(.data$col) %>%
+      dplyr::summarise(imp_fold = pool_fun1(.data$imprt, na.rm = TRUE), .groups = "drop") %>%
+      dplyr::mutate(fold = v)
+    
+  } else if (file.exists(json_fp)) {
+    d <- jsonlite::fromJSON(json_fp)
+    
+    imp <- d$imprt_pooled
+    cols <- d$colnames
+    
+    if (is.list(imp)) {
+      key <- paste0("cause_", cause)
+      imp  <- imp[[key]]
+      cols <- if (is.list(cols)) cols[[key]] else cols
     }
+    if (is.matrix(imp)) imp <- imp[, 1]
     
-    ks <- kernelshap::kernelshap(
-      object = NULL,
-      X = x_explain,
-      bg_X = x_background,
-      pred_fun = pred_fun,
-      nsamples = nsamples
-    )
+    df <- data.frame(col = as.character(cols), imp_fold = as.numeric(imp))
+    df %>% dplyr::mutate(fold = v)
     
-    shap_values[, , tt] <- as.matrix(ks$S)
-    expected_values[tt] <- as.numeric(ks$baseline)
+  } else {
+    stop("Missing importance file in: ", file.path(base_dir, sprintf("outer_%d", v)))
   }
+}
+
+rank_plot_top_vars <- function(out_root,
+                               dataset,
+                               models,
+                               outer_folds = 5,
+                               cause = 1,
+                               top_per_model = 10,
+                               pool_folds = c("mean", "median"),
+                               save_path = NULL) {
   
-  mean_abs <- apply(abs(shap_values), c(2, 3), mean, na.rm = TRUE)
+  pool_folds <- match.arg(pool_folds)
+  pool_fun2  <- if (pool_folds == "mean") mean else median
   
-  integrated <- apply(mean_abs, 1, function(z) {
-    sum(diff(times) * (head(z, -1) + tail(z, -1)) / 2)
+  per_model <- lapply(models, function(model) {
+    base_dir <- file.path(out_root, dataset, model)
+    
+    fold_vals <- lapply(seq_len(outer_folds), function(v) {
+      read_importance_one_fold(base_dir, v, cause = cause, pool_fun1 = mean)
+    }) %>% dplyr::bind_rows()
+    
+    fold_vals <- fold_vals %>%
+      tidyr::complete(col, fold = seq_len(outer_folds), fill = list(imp_fold = 0))
+    
+    summ <- fold_vals %>%
+      dplyr::group_by(col) %>%
+      dplyr::summarise(
+        imp  = pool_fun2(imp_fold, na.rm = TRUE),
+        sd   = stats::sd(imp_fold, na.rm = TRUE),
+        .groups = "drop"
+      ) %>%
+      dplyr::mutate(
+        model = model,
+        rank  = rank(-imp, ties.method = "min")
+      )
+    summ
   })
   
-  list(
-    shap_values = shap_values,
-    expected_values = expected_values,
-    times = times,
-    cause_of_interest = cause_of_interest,
-    feature_names = feat_names,
-    integrated_importance = integrated
-  )
+  imp_all <- dplyr::bind_rows(per_model)
+  
+  top_vars <- imp_all %>%
+    dplyr::group_by(model) %>%
+    dplyr::arrange(rank) %>%
+    dplyr::slice_head(n = top_per_model) %>%
+    dplyr::pull(col) %>%
+    unique()
+  
+  rank_tbl <- imp_all %>%
+    dplyr::filter(col %in% top_vars) %>%
+    dplyr::group_by(col) %>%
+    dplyr::mutate(avg_rank = mean(rank, na.rm = TRUE)) %>%
+    dplyr::ungroup() %>%
+    dplyr::mutate(col = reorder(col, -avg_rank))
+  
+  p <- ggplot(rank_tbl, aes(x = model, y = col, fill = rank)) +
+    geom_tile(color = "white", linewidth = 0.3) +
+    geom_text(aes(label = rank), size = 3) +
+    scale_fill_viridis_c(direction = -1) +
+    theme_minimal(base_size = 12) +
+    theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+    labs(
+      x = NULL, y = NULL,
+      fill = "Rank\n(1=best)",
+      title = paste0("Top variable ranks across models for cause ", cause, 
+                     " \n based on permutation importance")
+    )
+  
+  if (!is.null(save_path)) {
+    ggsave(save_path, p, width = 10, height = max(4, 0.25 * length(top_vars)), dpi = 200)
+  }
+  
+  print(p)
+  invisible(list(rank_table = rank_tbl, plot = p))
 }
+
+
+plot_shap_integrated <- function(
+    shap_files,
+    top_n = 10,
+    ci_level = 0.95, 
+    absolute_values = FALSE
+) {
+  zcrit <- qnorm(1 - (1 - ci_level) / 2)
+  
+  fold_summaries <- lapply(seq_along(shap_files), function(fold_idx) {
+    shap_list <- readRDS(shap_files[[fold_idx]])
+    shap_list <- Filter(Negate(is.null), shap_list)
+    if (length(shap_list) == 0) stop("All SHAP entries are NULL in: ", shap_files[[fold_idx]])
+    
+    feature_names <- shap_list[[1]]$feature_names
+    times <- as.numeric(shap_list[[1]]$times)
+    
+    arrs <- lapply(shap_list, function(z) z$shap_values)
+    dims0 <- dim(arrs[[1]])
+    shap_arr <- array(unlist(arrs), dim = c(dims0[1], dims0[2], dims0[3], length(arrs)))
+    shap_vals <- apply(shap_arr, c(1, 2, 3), mean, na.rm = TRUE)
+    
+    if (absolute_values) {
+      mean_vals <- apply(abs(shap_vals), c(2, 3), mean, na.rm = TRUE)
+    } else {
+      mean_vals <- apply(shap_vals, c(2, 3), mean, na.rm = TRUE)
+    }
+    
+    if (is.null(dim(mean_vals))) mean_vals <- matrix(mean_vals, ncol = 1)
+    
+    rownames(mean_vals) <- feature_names
+    colnames(mean_vals) <- as.character(times)
+    
+    integrated <- if (length(times) > 1) {
+      apply(mean_vals, 1, function(z) sum(diff(times) * (head(z, -1) + tail(z, -1)) / 2))
+    } else {
+      mean_vals[, 1]
+    }
+    
+    data.frame(
+      fold = fold_idx,
+      feature = names(integrated),
+      integrated = as.numeric(integrated),
+      stringsAsFactors = FALSE
+    )
+  })
+  
+  df <- dplyr::bind_rows(fold_summaries)
+  
+  summ <- df |>
+    dplyr::group_by(feature) |>
+    dplyr::summarise(
+      mean = mean(integrated, na.rm = TRUE),
+      sd = stats::sd(integrated, na.rm = TRUE),
+      n = dplyr::n(),
+      se = sd / sqrt(n),
+      lower = mean - zcrit * se,
+      upper = mean + zcrit * se,
+      .groups = "drop"
+    ) |>
+    dplyr::arrange(dplyr::desc(mean)) |>
+    dplyr::slice_head(n = top_n)
+  
+  if (absolute_values) {
+    summ <- summ |> dplyr::arrange(dplyr::desc(mean))
+  } else {
+    summ <- summ |> dplyr::arrange(dplyr::desc(abs(mean)))
+  }
+  
+  summ$feature <- factor(summ$feature, levels = rev(summ$feature))
+  
+  p <- ggplot2::ggplot(summ, ggplot2::aes(x = feature, y = mean)) +
+    ggplot2::geom_col() +
+    ggplot2::geom_errorbar(
+      ggplot2::aes(ymin = lower, ymax = upper),
+      width = 0.2
+    ) +
+    ggplot2::coord_flip() +
+    ggplot2::theme_bw() +
+    ggplot2::labs(
+      x = NULL,
+      y = if (absolute_values) "Integrated mean |SHAP|" else "Integrated mean SHAP",
+      title = if (absolute_values) 
+        "Feature importance from |SHAP|" else
+        "Feature importance from SHAP"
+    )
+  
+  
+  print(p)
+  
+  invisible(list(summary = summ, fold_values = df, plot = p))
+}
+
+plot_shap_time <- function(
+    shap_files,
+    top_n = 10,
+    ci_level = 0.95,
+    absolute_values = FALSE, 
+    color_map = NULL
+) {
+  zcrit <- qnorm(1 - (1 - ci_level) / 2)
+  
+  fold_df <- lapply(seq_along(shap_files), function(fold_idx) {
+    shap_list <- readRDS(shap_files[[fold_idx]])
+    shap_list <- Filter(Negate(is.null), shap_list)
+    if (length(shap_list) == 0) {
+      stop("All SHAP entries are NULL in: ", shap_files[[fold_idx]])
+    }
+    
+    feature_names <- shap_list[[1]]$feature_names
+    times <- as.numeric(shap_list[[1]]$times)
+    
+    arrs <- lapply(shap_list, function(z) z$shap_values)
+    dims0 <- dim(arrs[[1]])
+    
+    shap_arr <- array(
+      unlist(arrs),
+      dim = c(dims0[1], dims0[2], dims0[3], length(arrs))
+    )
+    shap_vals <- apply(shap_arr, c(1, 2, 3), mean, na.rm = TRUE)  
+    
+    if (absolute_values) {
+      mean_vals <- apply(abs(shap_vals), c(2, 3), mean, na.rm = TRUE)
+    } else {
+      mean_vals <- apply(shap_vals, c(2, 3), mean, na.rm = TRUE)
+    }
+    
+    if (is.null(dim(mean_vals))) {
+      mean_vals <- matrix(mean_vals, ncol = 1)
+    }
+    
+    rownames(mean_vals) <- feature_names
+    colnames(mean_vals) <- as.character(times)
+    
+    value_name <- if (absolute_values) "mean_abs_shap" else "mean_shap"
+    
+    out <- as.data.frame(as.table(mean_vals), stringsAsFactors = FALSE) |>
+      dplyr::rename(feature = Var1, time = Var2, value = Freq) |>
+      dplyr::mutate(
+        time = as.numeric(time),
+        fold = fold_idx
+      )
+    
+    names(out)[names(out) == "value"] <- value_name
+    out
+  }) |>
+    dplyr::bind_rows()
+  
+  value_col <- if (absolute_values) "mean_abs_shap" else "mean_shap"
+  
+  # rank features by integrated SHAP across time, using across folds
+  feature_rank <- fold_df |>
+    dplyr::arrange(fold, feature, time) |>
+    dplyr::group_by(fold, feature) |>
+    dplyr::summarise(
+      integrated = if (dplyr::n() > 1) {
+        vals <- .data[[value_col]]
+        sum(diff(time) * (head(vals, -1) + tail(vals, -1)) / 2)
+      } else {
+        .data[[value_col]][1]
+      },
+      .groups = "drop"
+    ) |>
+    dplyr::group_by(feature) |>
+    dplyr::summarise(
+      rank_score = mean(integrated, na.rm = TRUE),
+      .groups = "drop"
+    )
+  
+  if (absolute_values) {
+    feature_rank <- feature_rank |>
+      dplyr::arrange(dplyr::desc(rank_score))
+  } else {
+    feature_rank <- feature_rank |>
+      dplyr::arrange(dplyr::desc(abs(rank_score)))
+  }
+  
+  feature_rank <- feature_rank |>
+    dplyr::slice_head(n = top_n)
+  
+  keep_features <- feature_rank$feature
+  
+  plot_df <- fold_df |>
+    dplyr::filter(feature %in% keep_features) |>
+    dplyr::group_by(feature, time) |>
+    dplyr::summarise(
+      mean = mean(.data[[value_col]], na.rm = TRUE),
+      sd = stats::sd(.data[[value_col]], na.rm = TRUE),
+      n = dplyr::n(),
+      se = sd / sqrt(n),
+      lower = mean - zcrit * se,
+      upper = mean + zcrit * se,
+      .groups = "drop"
+    )
+  
+  plot_df$feature <- factor(
+    plot_df$feature,
+    levels = keep_features
+  )
+  
+  p <- ggplot2::ggplot(
+    plot_df,
+    ggplot2::aes(x = time, y = mean, colour = feature, fill = feature)
+  ) +
+    ggplot2::geom_ribbon(
+      ggplot2::aes(ymin = lower, ymax = upper),
+      alpha = 0.15,
+      linewidth = 0,
+      show.legend = FALSE
+    ) +
+    ggplot2::geom_line(linewidth = 0.9) +
+    ggplot2::theme_bw() +
+    ggplot2::labs(
+      x = "Time",
+      y = if (absolute_values) "Mean |SHAP|" else "Mean SHAP",
+      title = if (absolute_values) {
+        "|SHAP| across time"
+      } else {
+        "SHAP across time"
+      }
+    )
+  if (!is.null(color_map)) {
+    # ensure names match features
+    if (is.null(names(color_map))) {
+      stop("color_map must be a named vector with feature names")
+    }
+    p <- p +
+      ggplot2::scale_color_manual(values = color_map) +
+      ggplot2::scale_fill_manual(values = color_map)
+  }
+  
+  if (!absolute_values) {
+    p <- p + ggplot2::geom_hline(yintercept = 0, linetype = 2)
+  }
+  
+  print(p)
+  
+  invisible(list(
+    fold_values = fold_df,
+    feature_rank = feature_rank,
+    summary = plot_df,
+    plot = p
+  ))
+}
+

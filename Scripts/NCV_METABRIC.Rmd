@@ -15,6 +15,8 @@ library(data.table)
 library(ggplot2)
 library(pseudo)
 library(arrow)
+library(ggpointdensity)
+library(scales)
 ```
 
 ```{r}
@@ -110,19 +112,6 @@ nested_cv_from_bench(
 )
 ```
 
-```{r}
-plot_importance(
-  out_root = "../BenchResults",
-  dataset  = "METABRIC",
-  model    = "csCPH",
-  outer_folds = 5,
-  cause = 1,
-  top = 10,
-  pool_imputations = "mean",
-  pool_folds = "median",
-)
-```
-
 Run the Fine and grey model 
 
 ```{r}
@@ -139,19 +128,6 @@ nested_cv_from_bench(
   seed      = 123
 )
 ```
-```{r}
-plot_importance(
-  out_root = "../BenchResults",
-  dataset  = "METABRIC",
-  model    = "FGR",
-  outer_folds = 5,
-  cause = 1,
-  top = 10,
-  pool_imputations = "mean",
-  pool_folds = "median",
-)
-```
-
 
 Run penalized FGR
 
@@ -191,6 +167,79 @@ nested_cv_from_bench(
 )
 ```
 ```{r}
+grid_list <- list(
+  ntree     = c(300, 600),
+  nodesize  = c(5, 15),
+  splitrule = "logrankCR"
+)
+
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/METABRIC",
+  model_key = "RSF",
+  grid      = grid_list,
+  seed      = 123, 
+  optimise_target = "bs",
+  optimise_t = 60.1
+)
+```
+
+```{r}
+nested_posthoc_interpretability(
+  out_dir = "../BenchResults/METABRIC",
+  model_key = "FGRP",
+  do_importance = FALSE,
+  do_coefficients = FALSE,
+  do_cifshap_t = TRUE,
+  cause = 1,
+  cifshap_times = times,
+  cifshap_bg_size = 50,
+  cifshap_n_explain = 25,
+  cifshap_nsamples = 100,
+  seed = 123
+)
+nested_posthoc_interpretability(
+  out_dir = "../BenchResults/METABRIC",
+  model_key = "FGR",
+  do_importance = FALSE,
+  do_coefficients = FALSE,
+  do_cifshap_t = TRUE,
+  cause = 1,
+  cifshap_times = times,
+  cifshap_bg_size = 50,
+  cifshap_n_explain = 25,
+  cifshap_nsamples = 100,
+  seed = 123
+)
+nested_posthoc_interpretability(
+  out_dir = "../BenchResults/METABRIC",
+  model_key = "RSF",
+  do_importance = FALSE,
+  do_coefficients = FALSE,
+  do_cifshap_t = TRUE,
+  cause = 1,
+  cifshap_times = times,
+  cifshap_bg_size = 50,
+  cifshap_n_explain = 25,
+  cifshap_nsamples = 100,
+  seed = 123
+)
+nested_posthoc_interpretability(
+  out_dir = "../BenchResults/METABRIC",
+  model_key = "csCPH",
+  do_importance = FALSE,
+  do_coefficients = FALSE,
+  do_cifshap_t = TRUE,
+  cause = 1,
+  cifshap_times = times,
+  cifshap_bg_size = 50,
+  cifshap_n_explain = 25,
+  cifshap_nsamples = 100,
+  seed = 123
+)
+```
+
+
+```{r}
 plot_importance(
   out_root = "../BenchResults",
   dataset  = "METABRIC",
@@ -201,9 +250,16 @@ plot_importance(
   pool_imputations = "mean",
   pool_folds = "median",
 )
-```
-
-```{r}
+plot_importance(
+  out_root = "../BenchResults",
+  dataset  = "METABRIC",
+  model    = "FGR",
+  outer_folds = 5,
+  cause = 1,
+  top = 10,
+  pool_imputations = "mean",
+  pool_folds = "median",
+)
 plot_importance(
   out_root = "../BenchResults",
   dataset  = "METABRIC",
@@ -214,74 +270,217 @@ plot_importance(
   pool_imputations = "mean",
   pool_folds = "median",
 )
+plot_importance(
+  out_root = "../BenchResults",
+  dataset  = "METABRIC",
+  model    = "csCPH",
+  outer_folds = 5,
+  cause = 1,
+  top = 10,
+  pool_imputations = "mean",
+  pool_folds = "median",
+)
 ```
-
-
-Run BART
-
+```{r}
+plot_coefficients(
+  out_root = "../BenchResults",
+  dataset  = "METABRIC",
+  model    = "FGRP",
+  outer_folds = 5,
+  cause = 1,
+  top = 10,
+  pool_imputations = "mean",
+  pool_folds = "median",
+)
+plot_coefficients(
+  out_root = "../BenchResults",
+  dataset  = "METABRIC",
+  model    = "FGR",
+  outer_folds = 5,
+  cause = 1,
+  top = 10,
+  pool_imputations = "mean",
+  pool_folds = "median",
+)
+plot_coefficients(
+  out_root = "../BenchResults",
+  dataset  = "METABRIC",
+  model    = "RSF",
+  outer_folds = 5,
+  cause = 1,
+  top = 10,
+  pool_imputations = "mean",
+  pool_folds = "median",
+)
+plot_coefficients(
+  out_root = "../BenchResults",
+  dataset  = "METABRIC",
+  model    = "csCPH",
+  outer_folds = 5,
+  cause = 1,
+  top = 10,
+  pool_imputations = "mean",
+  pool_folds = "median",
+)
+```
 
 ```{r}
+color_map <- c(
+  MKI67 = "#D73027",
+  CHEMOTHERAPY = "#E69F00",
+  PGR = "#7CAE00",
+  EGFR = "#00A65A",
+  RADIO_THERAPY = "#00BFC4", 
+  HORMONE_THERAPY = "#00A6D6",
+  ERBB2 = "#619CFF", 
+  AGE_AT_DIAGNOSIS = "#8B5CF6",
+  ER_IHC = "#FF2D95"  
+)
 
-xtrain = train1[!names(train1) %in% c("row_id", "time", "event")]
-xtest = test1[!names(test1) %in% c("row_id", "time", "event")]
 
-bart1 <- crisk2.bart(x.train = xtrain, 
-                     times = train1$time,   # needed if ytrain is not provided
-                     delta = train1$event, # needed if ytrain is not provided
-                     x.test = xtest, 
-                     sparse = FALSE,          # set equal TRUE for variable selection
-                     K      = 100,
-                     type = 'pbart',
-                     ntree = 30, numcut = 100,
-                     ndpost = 200, nskip = 500, keepevery = 15
-                     )
+##### FGR
+shap_files <- file.path(
+  "../BenchResults",
+  "METABRIC",
+  "FGR",
+  paste0("outer_", 1:5),
+  "best_shap_cause_1.rds"
+)
+
+
+plot_shap_integrated(shap_files = shap_files,
+    top_n = 10,
+    ci_level = 0.95)
+
+plot_shap_time(shap_files = shap_files,
+    top_n = 10,
+    ci_level = 0.95, 
+    color_map = color_map)
+
+plot_shap_time(shap_files = shap_files,
+    top_n = 10,
+    ci_level = 0.95, 
+    absolute_values = TRUE,
+    color_map = color_map)
+
 ```
+```{r}
+shap_files <- file.path(
+  "../BenchResults",
+  "METABRIC",
+  "RSF",
+  paste0("outer_", 1:5),
+  "best_shap_cause_1.rds"
+)
 
+plot_shap_integrated(shap_files = shap_files,
+    top_n = 10,
+    ci_level = 0.95)
+
+plot_shap_time(shap_files = shap_files,
+    top_n = 10,
+    ci_level = 0.95, 
+    absolute_values = FALSE, color_map = color_map)
+
+```
+```{r}
+shap_files <- file.path(
+  "../BenchResults",
+  "METABRIC",
+  "csCPH",
+  paste0("outer_", 1:5),
+  "best_shap_cause_1.rds"
+)
+
+plot_shap_integrated(shap_files = shap_files,
+    top_n = 10,
+    ci_level = 0.95, 
+    absolute_values = FALSE)
+
+plot_shap_time(shap_files = shap_files,
+    top_n = 10,
+    ci_level = 0.95, 
+    absolute_values = FALSE, color_map = color_map)
+
+plot_shap_time(shap_files = shap_files,
+    top_n = 10,
+    ci_level = 0.95, 
+    absolute_values = TRUE, color_map = color_map)
+```
+```{r}
+library(cmprsk)
+
+med <- quantile(mb$AGE_AT_DIAGNOSIS, probs = c(0.5), na.rm = TRUE)
+
+mb2 <- mb %>%
+  mutate(
+    x_group = cut(
+      AGE_AT_DIAGNOSIS,
+      breaks = c(-Inf, med, Inf),
+      labels = c("Low age", "High age"),
+      include.lowest = TRUE,
+      ordered_result = TRUE
+    )
+  )
+
+fit <- cuminc(
+  ftime = mb2$OS_MONTHS,
+  fstatus = mb2$VITAL_STATUS,
+  group = mb2$x_group,
+  cencode = 0
+)
+
+
+
+plot(fit[grep(" 2$", names(fit))])
+```
 
 ```{r}
-n.times <- length(bart1$times)
-# Select 5 random individuals
-set.seed(10)
-aux <- sample(seq_len(nrow(test1)), size = 5)
+# cause 1 Cox PH
+fit_c1 <- coxph(
+  Surv(OS_MONTHS, VITAL_STATUS == 1) ~ AGE_AT_DIAGNOSIS,
+  data = mb
+)
 
-for(i in aux) {
-  plot(bart1$yhat.test[ , (i-1)*n.times + 1], type = "l")
-}
+# cause 2 Cox PH
+fit_c2 <- coxph(
+  Surv(OS_MONTHS, VITAL_STATUS == 2) ~ AGE_AT_DIAGNOSIS,
+  data = mb
+)
+
+print(summary(fit_c1)$coefficients)
+print(summary(fit_c2)$coefficients)
 ```
-does not look like convergence... 
+
+So the effect on the drop in shap can be because that has a stronger effect on the 
 
 ```{r}
-mycol <- 0
-for(i in aux) {
-  mycol <- mycol + 1
-  # selects samples for individual i across all time-points
-  post.mcmc <- bart1$yhat.test[ , (i-1)*n.times + seq_len(n.times)]
-  # calculates the geweke diagnostic
-  z <- gewekediag(post.mcmc)$z
-  # to set the limits in the plot below
-  y <- max(c(4, abs(z)))
+### FGRP
+shap_files <- file.path(
+  "../BenchResults",
+  "METABRIC",
+  "FGRP",
+  paste0("outer_", 1:5),
+  "best_shap_cause_1.rds"
+)
 
-  ## plot the z scores vs. time for each patient
-  if(i==aux[1]) plot(bart1$times, z, ylim=c(-y, y), type='l',
-                  xlab='t', ylab='z')
-      else lines(bart1$times, z, type='l', col = mycol)
-  lines(bart1$times, rep(1.96, n.times), type='l', lty=2)
-  lines(bart1$times, rep(-1.96, n.times), type='l', lty=2)
-}
+plot_shap_integrated(shap_files = shap_files,
+    top_n = 10,
+    ci_level = 0.95)
+
+plot_shap_time(shap_files = shap_files,
+    top_n = 10,
+    ci_level = 0.95)
+
+
+
 ```
 
 
-```{r}
-bart1$times
-```
- Round it before bart. 
- or remove it and focus on ther models. 
- 
-```{r}
-cif_pred <- matrix(bart1$cif.test.mean, nrow = nrow(test1), byrow = TRUE)
-```
 
 
+
+METRICS
 
 ```{r}
 # double check that we have indeed the same patients
@@ -379,7 +578,7 @@ ggplot(df, aes(x = reorder(model, OE), y = OE)) +
   geom_errorbar(aes(ymin = lower, ymax = upper), width = 0.15, linewidth = 0.5) +
   geom_point(size = 2) +
   coord_flip() +
-  theme_minimal(base_size = 11) +
+  theme_minimal(base_size = 14) +
   labs(x = NULL, y = "O/E (95% CI)")
 
 
@@ -417,7 +616,6 @@ a_long <- cbind(
 a_long[(a_long["time"] == 60.1 & a_long["cause"] == 1),]
 ```
 
-
 ```{r}
 b <- agg$ibs
 b_long <- cbind(
@@ -430,11 +628,6 @@ b_long[(b_long["time"] == tail(times, 1) & b_long["cause"] == 1),]
 ```
 ```{r}
 times
-```
-
-
-```{r}
-
 ```
 
 
@@ -456,7 +649,114 @@ a_long <- cbind(
 )
 
 a_long[a_long["cause"] == 1,]
+
 ```
+
+### if optimised at t and not ibs
+
+```{r}
+tab <- summarize_out_of_sample(results$res, num_causes = 2, times)
+
+agg <- aggregate_out_of_sample(tab, metrics = c("bs","ibs","auc","cidx_pec","cidx_survM","ICI","E50","E90","RSB", "Emax"))
+
+```
+
+### save tables
+```{r}
+out_dir <- file.path(data_root, dataset, "AggregateMetrics")
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+# save IBS
+out_path <- file.path(out_dir, "agg_ibs.parquet")
+write_parquet(b_long, out_path)
+
+# save RMST cindex
+out_path <- file.path(out_dir, "agg_cidx_pec.parquet")
+write_parquet(a_long, out_path)
+```
+
+
+```{r}
+
+data_root <- "../BenchResults"
+dataset   <- "METABRIC"
+
+outer_folds = 5
+
+horizon = 60.1
+
+seed = 54
+
+results2 <- get_results(data_root = data_root, 
+                        dataset = dataset, 
+                        #python_models = list("DeepHit"), 
+                        r_models = list("RSF"), 
+                        outer_folds = outer_folds, 
+                        horizon =  horizon,
+                        optimise_target = "bs",
+                        optimise_t = 60.1,
+                        seed = seed,
+                        cause_of_interest = 1, 
+                        sample_curves = TRUE)
+
+
+
+tab2 <- summarize_out_of_sample(results2$res, num_causes = 2, times)
+
+agg2 <- aggregate_out_of_sample(tab2, metrics = c("bs","ibs","auc","cidx_pec","cidx_survM","ICI","E50","E90","RSB", "Emax"))
+
+```
+
+
+
+```{r}
+agg_to_df <- function(agg_obj, model_name, new_name) {
+  a <- agg_obj[["bs"]]
+  a <- a[a$model == model_name,]
+
+  data.frame(
+    model = new_name,
+    cause = a$cause,
+    time  = a$time,
+    as.data.frame(a$x),
+    row.names = NULL,
+    check.names = TRUE
+  )
+  
+}
+```
+
+```{r}
+all_long <- rbind(
+  agg_to_df(agg,  "RSF", "RSF_IBS"),
+  agg_to_df(agg2, "RSF", "RSF_BS_t_60.1")
+)
+
+all <- all_long[all_long$cause == 1, ]
+all$model <- factor(all$model, levels = unique(all$model))
+
+if (length(unique(all$time)) == 1) {
+  ggplot(all, aes(model, median, color = model)) +
+    geom_point(size = 3) +
+    geom_errorbar(aes(ymin = lwr, ymax = upr), width = .15, linewidth = 1) +
+    #facet_wrap(~cause) +
+    labs(x = "Model", y = "BS", color = "Model") +
+    theme_minimal() +
+    theme(legend.position = "top")
+} else {
+  ggplot(all[all$time %in% times, ], aes(time, median, color = model, fill = model, group = model)) +
+    geom_ribbon(aes(ymin = lwr, ymax = upr), alpha = .15, color = NA) +
+    geom_line(linewidth = 1) +
+    #facet_wrap(~cause) +
+    labs(x = "Time", y = "BS", color = "Model", fill = "Model") +
+    theme_minimal() +
+    theme(legend.position = "top")
+}
+```
+```{r}
+all_long
+```
+1.304232e-01	1.308833e-01	
 
 ```{r}
 library(jsonlite)
@@ -483,19 +783,41 @@ for (i in seq_len(outer_folds)) {
 ```
 
 
-### save tables
+```{r}
+horizon <- 60.1
+out_corr <- plot_models_corr(
+  data_root = "../BenchResults",
+  dataset   = "METABRIC",
+  r_models    = c("csCPH", "FGR","FGRP", "RSF"),
+  python_models = c("DeSurv", "DeepHit"),
+  outer_folds = 5,
+  t_plot    = horizon,
+  cause_of_interest = 1,
+  file_out = "../BenchResults/METABRIC",
+  width = 12,
+  height = 12
+)
+
+out_corr$pred_all
+out_corr$plot
+
+```
+
 
 ```{r}
-out_dir <- file.path(data_root, dataset, "AggregateMetrics")
-dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+models <- c("FGRP", "FGR", "RSF", "csCPH", "DeepHit", "DeSurv")
+out_dir <- "../BenchResults/METABRIC"
+rank_plot_top_vars(
+  out_root = "../BenchResults",
+  dataset = "METABRIC",
+  models = models,
+  outer_folds = 5,
+  cause = 1,
+  top_per_model = 10,
+  pool_folds = "mean",
+  save_path = file.path(out_dir, "importance_rank_heatmap.pdf")
+)
 
-# save IBS
-out_path <- file.path(out_dir, "agg_ibs.parquet")
-write_parquet(b_long, out_path)
-
-# save RMST cindex
-out_path <- file.path(out_dir, "agg_cidx_pec.parquet")
-write_parquet(a_long, out_path)
 ```
 
 

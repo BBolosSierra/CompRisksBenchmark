@@ -4,7 +4,7 @@ if (!requireNamespace("fastcmprsk", quietly = TRUE))
 register_cr_model(
   key = "FGRP",
   
-  fit = function(x, y_time, y_event, args = list()) {
+  fit = function(x, y_time, y_event, args = list(), ...) {
     x <- as.data.frame(x)
     x_cols <- names(x) 
     #browser()
@@ -54,7 +54,7 @@ register_cr_model(
     structure(list(causes = causes, fits = fits, x_cols = x_cols), class = c("cr_model_fgrp", "cr_model"))
   },
   
-  predict_cif = function(fit_obj, x_new, times) {
+  predict_cif = function(fit_obj, x_new, times, ...) {
     x_new <- as.data.frame(x_new)
     times <- as.numeric(times)
     
@@ -114,7 +114,7 @@ register_cr_model(
     out
   },
   
-  extract_importance = function(fit_obj) {
+  extract_coefficients = function(fit_obj) {
     get_nm <- function(fp, p) {
       nm <- names(fp[["coef"]])
       if (is.null(nm)) nm <- fp[["coefnames"]]
@@ -135,9 +135,44 @@ register_cr_model(
     do.call(rbind, res)
   },
   
+  extract_importance = function(
+    fit_obj, x_te, t_te, e_te, times,
+    causes, cause_of_interest, seed, n_repeats = 5L
+  ) {
+    extract_perm_ibs(
+      mdl = get_cr_model("FGRP"),
+      fit_obj = fit_obj,
+      x_te = x_te,
+      t_te = t_te,
+      e_te = e_te,
+      times = times,
+      causes = causes,
+      cause_of_interest = cause_of_interest,
+      n_repeats = n_repeats,
+      seed = seed
+    )
+  },
+    
+  extract_cifshap_t = function(fit_obj, x_background, x_explain, times,
+                               cause_of_interest, nsamples = 100, seed = 1, ...) {
+    extract_cifshap_t_kernel(
+      mdl = get_cr_model("FGRP"),
+      fit_obj = fit_obj,
+      x_background = x_background,
+      x_explain = x_explain,
+      times = times,
+      cause_of_interest = cause_of_interest,
+      nsamples = nsamples,
+      seed = seed, 
+      ...
+    )
+  },
+  
   info = function() list(
     name = "Penalized Fine-Gray — fastcmprsk::fastCrrp (predict via predict.fcrr)",
-    extracts_importance = TRUE, 
+    extracts_coefficients = TRUE, 
+    extracts_importance = TRUE,
+    extracts_cifshap_t = TRUE,
     supports = "CIF",
     needs_tuning = TRUE,
     default_grid = function() tibble::tibble(
