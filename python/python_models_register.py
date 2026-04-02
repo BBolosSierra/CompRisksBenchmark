@@ -144,7 +144,18 @@ class ModelRegister(ABC):
                 data=x_background
             )
 
+            # decoposition of the shap check... Fk(t|xi) = expected value + sum(feature contributions(t))
             vals = explainer.shap_values(x_explain, nsamples=nsamples)
+            vals_arr = np.asarray(vals, dtype=float)
+            pred_now = f_scalar(x_explain)
+            recon_now = float(explainer.expected_value) + vals_arr.sum(axis=1)
+
+            print(
+                "time =", t,
+                "max_abs_error =", np.max(np.abs(pred_now - recon_now)),
+                "mean_abs_error =", np.mean(np.abs(pred_now - recon_now))
+            )
+
             shap_values[:, :, m] = np.asarray(vals, dtype=np.float32)
             expected_values[m] = np.float32(explainer.expected_value)
 

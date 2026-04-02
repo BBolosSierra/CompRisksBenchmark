@@ -13,6 +13,7 @@ from sklearn.preprocessing import StandardScaler
 import matplotlib.pyplot as plt
 import re 
 from classes import ODESurvMultiple
+from scipy.stats import norm
 
 # deephit implementations of metrics
 from metrics import c_index, weighted_c_index, CensoringProb
@@ -80,6 +81,48 @@ def load_outer_fold(out_dir: Path, v: int, feature_cols):
         x_te=x_te, t_te=t_te, e_te=e_te, te_idx=te_idx, tr_df=tr, te_df=te
     )
 
+def load_outer_fold(out_dir: Path, v: int, feature_cols, has_calibration: bool = False):
+    fold_dir = Path(out_dir, f"outer_{v}")
+    tr = pd.read_parquet(fold_dir / "train.parquet")
+    te = pd.read_parquet(fold_dir / "test.parquet")
+
+    tr_idx = tr["row_id"].astype(str).to_numpy()
+    te_idx = te["row_id"].astype(str).to_numpy()
+
+    x_tr = tr[feature_cols].to_numpy(dtype=np.float32)
+    x_te = te[feature_cols].to_numpy(dtype=np.float32)
+
+    t_tr = tr["time"].to_numpy(dtype=np.float32)
+    e_tr = tr["event"].astype(int).to_numpy()
+    t_te = te["time"].to_numpy(dtype=np.float32)
+    e_te = te["event"].astype(int).to_numpy()
+
+    out = dict(
+        fold_dir=fold_dir,
+        x_tr=x_tr, t_tr=t_tr, e_tr=e_tr, tr_idx=tr_idx,
+        x_te=x_te, t_te=t_te, e_te=e_te, te_idx=te_idx,
+        tr_df=tr, te_df=te
+    )
+
+    if has_calibration:
+        cal_path = fold_dir / "calib.parquet"
+        cal = pd.read_parquet(cal_path)
+
+        cal_idx = cal["row_id"].astype(str).to_numpy()
+        x_cal = cal[feature_cols].to_numpy(dtype=np.float32)
+        t_cal = cal["time"].to_numpy(dtype=np.float32)
+        e_cal = cal["event"].astype(int).to_numpy()
+
+        out.update(
+            x_cal=x_cal,
+            t_cal=t_cal,
+            e_cal=e_cal,
+            cal_idx=cal_idx,
+            cal_df=cal
+        )
+
+    return out
+    
 def build_inner_splits(fold_dir: Path, train_row_ids: np.ndarray):
     inner_dir = fold_dir / "inner"
     sub = sorted(p for p in inner_dir.glob("fold_*") if p.is_dir())
@@ -267,7 +310,7 @@ def remake_X(train_df: pd.DataFrame, new_df: pd.DataFrame, feature_cols: list[st
     return x, t, e'''
 
 
-def _load_pair(train_path: Path, test_path: Path, feature_cols: list[str]):
+'''def _load_pair(train_path: Path, test_path: Path, feature_cols: list[str]):
     tr_df = pd.read_parquet(train_path)
     te_df = pd.read_parquet(test_path)
     
@@ -282,7 +325,46 @@ def _load_pair(train_path: Path, test_path: Path, feature_cols: list[str]):
         "x_tr": x_tr, "t_tr": t_tr, "e_tr": e_tr, "tr_id": tr_id,
         "x_te": x_te, "t_te": t_te, "e_te": e_te, "te_id": te_id, 
         "colnames": colnames
+    }'''
+
+def _load_pair(
+    train_path: Path,
+    test_path: Path,
+    feature_cols: list[str],
+    calib_path = None,
+):
+    tr_df = pd.read_parquet(train_path)
+    te_df = pd.read_parquet(test_path)
+
+    t_tr = tr_df["time"].to_numpy(dtype=np.float32, copy=False)
+    e_tr = tr_df["event"].to_numpy(dtype=np.int64, copy=False)
+    t_te = te_df["time"].to_numpy(dtype=np.float32, copy=False)
+    e_te = te_df["event"].to_numpy(dtype=np.int64, copy=False)
+
+    x_tr, x_te, tr_id, te_id, colnames = remake_X(tr_df, te_df, feature_cols)
+
+    out = {
+        "x_tr": x_tr, "t_tr": t_tr, "e_tr": e_tr, "tr_id": tr_id,
+        "x_te": x_te, "t_te": t_te, "e_te": e_te, "te_id": te_id,
+        "colnames": colnames,
     }
+
+    if calib_path is not None:
+        cal_df = pd.read_parquet(calib_path)
+
+        t_cal = cal_df["time"].to_numpy(dtype=np.float32, copy=False)
+        e_cal = cal_df["event"].to_numpy(dtype=np.int64, copy=False)
+
+        _, x_cal, _, cal_id, _ = remake_X(tr_df, cal_df, feature_cols)
+
+        out.update({
+            "x_cal": x_cal,
+            "t_cal": t_cal,
+            "e_cal": e_cal,
+            "cal_id": cal_id,
+        })
+
+    return out
 
 def _inner_fold_dirs(outer_fold_dir: Path):
     inner_root = outer_fold_dir / "inner"
@@ -291,7 +373,7 @@ def _inner_fold_dirs(outer_fold_dir: Path):
     return [p for p in sorted(inner_root.iterdir()) if p.is_dir() and p.name.startswith("fold_")]
 
 
-def _export_predictions(out_dir, cif, te_idx, t_te, e_te, times_abs, causes, meta, cause_of_interest):
+def _export_predictions(out_dir, cif, te_idx, t_te, e_te, times_abs, causes, meta, cause_of_interest, split = "test"):
     N, T, K = cif.shape
  
     ii = np.repeat(np.arange(N), T * K)
@@ -318,10 +400,24 @@ def _export_predictions(out_dir, cif, te_idx, t_te, e_te, times_abs, causes, met
         "event":  e_te.astype(int),
     })
 
-    out_dir.mkdir(parents=True, exist_ok=True)
+    '''out_dir.mkdir(parents=True, exist_ok=True)
     df_cif.to_parquet(out_dir / f"cif_cause_of_interest_{cause_of_interest}.parquet", index=False)
     df_out.to_parquet(out_dir / f"test_outcomes_cause_of_interest_{cause_of_interest}.parquet", index=False)
-    (out_dir / "meta.json").write_text(json.dumps(meta, indent=2))
+    (out_dir / "meta.json").write_text(json.dumps(meta, indent=2))'''
+
+    split_tag = "" if split == "test" else f"_{split}"
+
+    df_cif.to_parquet(
+        out_dir / f"cif{split_tag}_cause_of_interest_{cause_of_interest}.parquet",
+        index=False
+    )
+    df_out.to_parquet(
+        out_dir / f"test_outcomes{split_tag}_cause_of_interest_{cause_of_interest}.parquet",
+        index=False
+    )
+
+    meta_name = "meta.json" if split == "test" else f"meta{split_tag}.json"
+    (out_dir / meta_name).write_text(json.dumps(meta, indent=2))
 
 
 import numpy as np
@@ -489,6 +585,49 @@ def score_from_cifs_weighted(
 
     return out_dict
 
+def reconstruct_cif_array(df_cif, df_test, model, times, causes):
+    n = df_test.shape[0]
+    K = len(causes)
+    Tm = len(times)
+
+    cif_vec = df_cif["cif"].to_numpy()
+
+    R_MODELS = ("RSF", "FGR", "csCPH", "FGRP")
+
+    PYTHON_MODELS = (
+        "DeSurv", "DeepHit",
+        "DeepHit_fixed_ibs", "DeepHit_early_ibs", "DeepHit_early_loss", "DeepHit_fixed_loss",
+        "DeSurv_fixed_ibs", "DeSurv_early_ibs", "DeSurv_early_loss", "DeSurv_fixed_loss"
+    )
+
+    if model in R_MODELS:
+        return cif_vec.reshape((n, K, Tm), order="F")
+
+    elif model in PYTHON_MODELS:
+        row_index = pd.Categorical(
+            df_cif["row_id"].astype(str),
+            categories=df_test["row_id"].astype(str),
+            ordered=True
+        ).codes
+
+        cause_index = pd.Categorical(
+            df_cif["cause"].astype(int),
+            categories=causes.astype(int),
+            ordered=True
+        ).codes
+
+        time_index = pd.Categorical(
+            df_cif["time"].astype(np.float64),
+            categories=times.astype(np.float64),
+            ordered=True
+        ).codes
+
+        out = np.full((n, K, Tm), np.nan, dtype=float)
+        out[row_index, cause_index, time_index] = cif_vec
+        return out
+
+    else:
+        raise ValueError(f"Unknown model: {model}")
 
 def run_all_models(
     data_root="../BenchResults",
@@ -754,6 +893,9 @@ def aggregate_all_metrics(df):
             out[metric] = aggregate_out_of_sample(df, metric)
     return out
 
+
+################# more plots
+
 ### equivalent to R function 
 def plot_out_of_sample(agg, metric="cidx", cause=None):
     df = agg.copy()
@@ -816,41 +958,175 @@ def plot_out_of_sample(agg, metric="cidx", cause=None):
     plt.show()
 
 
-##### this needs to be now adapted to imputation, so it actually does not work at the minute
-def main():
-    # configuration
-    data_root = "../BenchResults"
-    dataset = "METABRIC"
-    models = ("FGR", "DeSurv", "csCPH", "FGRP", "RSF", "DeepHit")
-    outer_folds = 5
-    cause_of_interest = 1
+def plot_shap_time(
+    shap_files,
+    top_n=10,
+    ci_level=0.95,
+    absolute_values=True,
+    color_map=None
+):
+    zcrit = norm.ppf(1 - (1 - ci_level) / 2)
 
-    # assess performance of all models
-    results = run_all_models(
-        data_root=data_root,
-        dataset=dataset,
-        #dataset_imputed_from="GRI_m_inner_3",
-        models=models,
-        outer_folds=outer_folds,
-        time_col="time",
-        status_col="event",
-        cause_of_interest=cause_of_interest,
-        seed=56,
-        sample_curves=False,
+    rows = []
+
+    for fold_idx, fpath in enumerate(shap_files, start=1):
+        obj = np.load(fpath, allow_pickle=True)
+
+        shap_values = obj["shap_values"]
+        times = obj["times_abs"]
+        feature_names = list(obj["feature_names"])
+
+        if absolute_values:
+            mean_vals = np.mean(np.abs(shap_values), axis=0)
+        else:
+            mean_vals = np.mean(shap_values, axis=0)
+
+        for j, feat in enumerate(feature_names):
+            for t_idx, t in enumerate(times):
+                rows.append({
+                    "fold": fold_idx,
+                    "feature": feat,
+                    "time": float(t),
+                    "value": float(mean_vals[j, t_idx])
+                })
+
+    df = pd.DataFrame(rows)
+
+    # rank features by integrated value
+    rank_rows = []
+    for (fold, feat), g in df.sort_values(["fold", "feature", "time"]).groupby(["fold", "feature"]):
+        vals = g["value"].values
+        tt = g["time"].values
+        integ = vals[0] if len(vals) == 1 else np.trapezoid(vals, x=tt)
+        rank_rows.append({"fold": fold, "feature": feat, "integrated": integ})
+
+    rank_df = pd.DataFrame(rank_rows)
+
+    rank = rank_df.groupby("feature")["integrated"].mean().reset_index()
+
+    if absolute_values:
+        rank = rank.sort_values("integrated", ascending=False)
+    else:
+        rank["abs"] = np.abs(rank["integrated"])
+        rank = rank.sort_values("abs", ascending=False)
+
+    keep = rank["feature"].head(top_n).tolist()
+
+    plot_df = (
+        df[df["feature"].isin(keep)]
+        .groupby(["feature", "time"])
+        .agg(
+            mean=("value", "mean"),
+            sd=("value", lambda x: np.std(x, ddof=1)),
+            n=("value", "size")
+        )
+        .reset_index()
     )
 
-    # summarise over folds
-    df_summ = summarize_out_of_sample(results, cause=cause_of_interest)
+    plot_df["se"] = plot_df["sd"] / np.sqrt(plot_df["n"])
+    plot_df["lower"] = plot_df["mean"] - zcrit * plot_df["se"]
+    plot_df["upper"] = plot_df["mean"] + zcrit * plot_df["se"]
 
-    # aggregate C-index over folds
-    agg_cidx_deephit = aggregate_out_of_sample(df_summ, metric = "c_deephit")
-    agg_cidx_antolini = aggregate_out_of_sample(df_summ, metric = "ctd_antolini")
-    print(agg_cidx_antolini)
-    # plot aggregated C-index
-    plot_out_of_sample(agg_cidx_deephit, metric=("c_deephit"), cause=cause_of_interest)
-    plot_out_of_sample(agg_cidx_antolini, metric=("ctd_antolini"), cause=cause_of_interest)
+    plt.figure(figsize=(10, 6))
+
+    for feat in keep:
+        sub = plot_df[plot_df["feature"] == feat].sort_values("time")
+        col = None if color_map is None else color_map.get(feat)
+
+        plt.plot(sub["time"], sub["mean"], label=feat, color=col)
+        plt.fill_between(sub["time"], sub["lower"], sub["upper"], alpha=0.15, color=col)
+
+    if not absolute_values:
+        plt.axhline(0, linestyle="--")
+
+    plt.xlabel("Time")
+    plt.ylabel("Mean |SHAP|" if absolute_values else "Mean SHAP")
+    plt.title("SHAP across time")
+    plt.legend(bbox_to_anchor=(1.02, 1), loc="upper left", fontsize=8)
+    plt.tight_layout()
+    plt.show()
+
+    return plot_df, rank
 
 
+def plot_shap_integrated(
+    shap_files,
+    top_n=10,
+    ci_level=0.95,
+    use_abs=True
+):
+    zcrit = norm.ppf(1 - (1 - ci_level) / 2)
 
-if __name__ == "__main__":
-    main()
+    rows = []
+
+    for fold_idx, fpath in enumerate(shap_files, start=1):
+        obj = np.load(fpath, allow_pickle=True)
+
+        shap_values = obj["shap_values"]
+        times = obj["times_abs"]
+        feature_names = list(obj["feature_names"])
+
+        if use_abs:
+            mean_vals = np.mean(np.abs(shap_values), axis=0)
+        else:
+            mean_vals = np.mean(shap_values, axis=0)
+
+        integrated = np.trapezoid(mean_vals, x=times, axis=1)
+
+        for j, feat in enumerate(feature_names):
+            rows.append({
+                "fold": fold_idx,
+                "feature": feat,
+                "integrated": integrated[j]
+            })
+
+    df = pd.DataFrame(rows)
+
+    summ = (
+        df.groupby("feature")
+        .agg(
+            mean=("integrated", "mean"),
+            sd=("integrated", lambda x: np.std(x, ddof=1)),
+            n=("integrated", "size")
+        )
+        .reset_index()
+    )
+
+    summ["se"] = summ["sd"] / np.sqrt(summ["n"])
+    summ["lower"] = summ["mean"] - zcrit * summ["se"]
+    summ["upper"] = summ["mean"] + zcrit * summ["se"]
+
+    if use_abs:
+        summ = summ.sort_values("mean", ascending=False)
+    else:
+        summ["abs"] = np.abs(summ["mean"])
+        summ = summ.sort_values("abs", ascending=False)
+
+    summ = summ.head(top_n)
+
+    plt.figure(figsize=(8, 5))
+
+    ypos = np.arange(len(summ))
+    plt.barh(ypos, summ["mean"], 
+             color="0.3",
+             edgecolor="0.1",
+             ecolor="0.1")
+
+    plt.errorbar(
+        summ["mean"],
+        ypos,
+        xerr=[summ["mean"] - summ["lower"], summ["upper"] - summ["mean"]],
+        fmt="none",
+        capsize=4,
+        ecolor="black"
+    )
+
+    plt.yticks(ypos, summ["feature"])
+    plt.xlabel("Integrated mean |SHAP|" if use_abs else "Integrated mean SHAP")
+    plt.title("SHAP importance")
+    plt.gca().invert_yaxis()
+    plt.tight_layout()
+    plt.show()
+
+    return summ, df
+

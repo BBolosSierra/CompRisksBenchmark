@@ -224,11 +224,19 @@ def run_fold(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root:
     feature_cols = utils._infer_feature_cols(man, tmp)
 
     # OUTER: list of (train,test) pairs; len = m_outer
-    outer_pairs = utils._split_pairs(outer_fold_dir, "train", "test")
+    #outer_pairs = utils._split_pairs(outer_fold_dir, "train", "test")
     # after transforming with remake_X
-    outer_items = [utils._load_pair(trp, tep, feature_cols) for (trp, tep) in outer_pairs]
-    m_outer = len(outer_items)
-
+    #outer_items = [utils._load_pair(trp, tep, feature_cols) for (trp, tep) in outer_pairs]
+    #m_outer = len(outer_items)
+    
+    # if conformal...
+    has_calibration = bool(man.get("has_calibration", False))
+    calib_path = outer_fold_dir / "calib.parquet" if has_calibration else None
+    outer_pairs = utils._split_pairs(outer_fold_dir, "train", "test")
+    outer_items = [
+        utils._load_pair(trp, tep, feature_cols, calib_path=calib_path)
+        for (trp, tep) in outer_pairs
+    ]
     # reference outer m = 1 just to hget the number of causes present...
     ref = outer_items[0]
     causes = np.unique(ref["e_tr"][ref["e_tr"] != 0]).astype(int)
@@ -372,6 +380,8 @@ def run_fold(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root:
     cifshap_expected_items = []
     cifshap_te_id = None
 
+    preds_cal = []
+
     if do_cifshap_t:
         if cifshap_time_idx is None:
             step = max(1, len(times_abs) // 15)
@@ -416,6 +426,13 @@ def run_fold(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root:
         preds.append(np.asarray(cif_m, np.float32))
         metas.append(meta_m)
 
+        ## if calib
+        if has_calibration:
+            cif_cal_m = registered_model.predict_cif_raw(o["x_cal"], times_abs)
+            preds_cal.append(np.asarray(cif_cal_m, np.float32))
+            
+        
+        # for test...
         # importance for this imputation
         imp_payload = registered_model.extract_importance(
             x_te=o["x_te"], t_te=o["t_te"], e_te=o["e_te"],
@@ -454,6 +471,32 @@ def run_fold(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root:
             meta,
             cause_of_interest
         )
+
+        # if conformal
+        if has_calibration:
+            if len(preds_cal) == 1:
+                cif_cal = preds_cal[0]
+                meta_cal = metas[0]
+            else:
+                cif_cal = np.mean(np.stack(preds_cal, axis=0), axis=0)
+                meta_cal = {
+                    "pooled": True,
+                    "m": int(len(preds_cal)),
+                    "cause_of_interest": int(cause_of_interest),
+                    "meta_per_imputation": metas,}
+
+            utils._export_predictions(
+                out_dir,
+                cif_cal,
+                o0["cal_id"],
+                o0["t_cal"],
+                o0["e_cal"],
+                times_abs,
+                causes,
+                meta_cal,
+                cause_of_interest,
+                split="calib",
+            )
 
         if do_cifshap_t:
             x_bg = np.asarray(o["x_tr"], dtype=float)
@@ -495,7 +538,7 @@ def run_fold(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root:
         (out_dir / "importance.json").write_text(json.dumps(payload, indent=2))
 
     if do_cifshap_t and len(cifshap_items) > 0:
-        shap_arr = np.stack(cifshap_items, axis=0)        # (M, Nexp, P, Tsub)
+        shap_arr = np.stack(cifshap_items, axis=0) # (M, Nexp, P, Tsub)
         exp_arr = np.stack(cifshap_expected_items, axis=0)  # (M, Tsub)
 
         shap_pooled = shap_arr.mean(axis=0)
@@ -529,13 +572,14 @@ def run_fold(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data_dir", type=str, default="../BenchResults/METABRIC")
-    ap.add_argument("--hp_metric", type=str, default="ibs", choices=["ibs", "loss"], help="Metric used for inner-loop hyperparameter selection")
+    ap.add_argument("--data_dir", type=str, default="../BenchResults/METABRIC_conformal")
+    ap.add_argument("--hp_metric", type=str, default="ibs", choices=["ibs", "loss"], 
+                    help="Metric used for inner-loop hyperparameter selection")
     ap.add_argument("--train_mode",type=str,default="fixed",choices=["fixed", "earlystop"], help="Whether to use validation-based early stopping during training")
     ap.add_argument("--out_root", type=str, default="../BenchResults/")
     ap.add_argument("--outer_folds", type=int, default=None, help="override; else read from manifest.json")
     ap.add_argument("--model", type=str, default="DeSurv")
-    ap.add_argument("--dataset", type=str, default="METABRIC")
+    ap.add_argument("--dataset", type=str, default="METABRIC_conformal")
     ap.add_argument("--cause_of_interest", type=int, default=1)
     ap.add_argument("--seed", type=int, default=123)
     ap.add_argument("--max_epochs", type=int, default=300)
@@ -561,7 +605,8 @@ def main():
     HP_GRID_GRI_DESURV = hyperparam_dics.HP_GRID_GRI_DESURV
     HP_GRID_GRI_DEEPHIT = hyperparam_dics.HP_GRID_GRI_DEEPHIT
 
-    datasets = {"METABRIC", "METABRIC_loss_study", "HD", "FRAMINGHAM", "SYN_DEEPHIT", "PBC_o3_i2_imputed_mice", "GRI_m_inner_3_imputed_mice"}
+    datasets = {"METABRIC", "METABRIC_conformal", "METABRIC_loss_study", "HD", 
+                "FRAMINGHAM", "SYN_DEEPHIT", "PBC_o3_i2_imputed_mice", "GRI_m_inner_3_imputed_mice"}
     if args.dataset in datasets and args.model == "DeepHit":
         HP_GRID = HP_GRID_DEFAULT_DEEPHIT
     elif args.dataset in datasets and args.model == "DeSurv":
@@ -585,11 +630,11 @@ def main():
                 max_epochs=args.max_epochs, patience=args.patience, cause_of_interest = args.cause_of_interest,
                 HP_GRID = HP_GRID, 
                 # shap stuff
-                do_cifshap_t=True,
+                do_cifshap_t=False,
                 cifshap_bg_size=50,
                 cifshap_n_explain=25,
                 cifshap_time_idx=None,
-                cifshap_nsamples=100
+                cifshap_nsamples=250 # previously 100
             )
             paths.append(p)
     else:
