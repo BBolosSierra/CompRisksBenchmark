@@ -22,7 +22,7 @@ register_cr_model(
     f_full <- stats::reformulate(covars, response = NULL)
     f_full <- update(f_full, prodlim::Hist(time, event) ~ .)
     
-    # we fit all causes separately, CSC is not a joined mo
+    #we fit all causes separately, CSC is not a joined mo
     fits <- lapply(causes, function(k) {
       riskRegression::CSC(
         formula = f_full,
@@ -38,29 +38,29 @@ register_cr_model(
   },
   
   ## Second action is to predict the CIF
-  predict_cif = function(fit_obj, x_new, times, ...) {
-    
+  predict_cif = function(fit_obj, x_new, times, product.limit = product.limit) {
+
     x_new <- as.data.frame(x_new)
     times <- as.numeric(times)
     n   <- nrow(x_new)
     K   <- length(fit_obj$causes)
     Tm  <- length(times)
     out <- array(0, dim = c(n, K, Tm))
-    
+
     for (j in seq_len(K)) {
       k  <- fit_obj$causes[j]
-      #browser()
+
       pj <- riskRegression::predictRisk(
         fit_obj$fits[[j]],
         newdata = x_new,
         times   = times,
-        cause   = k, 
-        product.limit = TRUE
+        cause   = k,
+        product.limit = product.limit
       )
 
       out[, j, ] <- as.matrix(pj)
     }
-    
+
     out
   },
   
@@ -86,7 +86,7 @@ register_cr_model(
   
   extract_importance = function(
     fit_obj, x_te, t_te, e_te, times,
-    causes, cause_of_interest, seed, n_repeats = 5L
+    causes, cause_of_interest, seed, n_repeats = 5L, ...
   ) {
     extract_perm_ibs(
       mdl = get_cr_model("csCPH"),
@@ -98,7 +98,7 @@ register_cr_model(
       causes = causes,
       cause_of_interest = cause_of_interest,
       n_repeats = n_repeats,
-      seed = seed
+      seed = seed, ...
     )
   },
   
