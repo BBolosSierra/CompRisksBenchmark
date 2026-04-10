@@ -97,7 +97,14 @@ def weighted_c_index(T_train, Y_train, Prediction, T_test, Y_test, Time):
             W = (1./G[1, -1])**2
         else:
             W = (1./G[1, tmp_idx[0]])**2
-
+        #print("Prediction shape:", np.shape(Prediction))
+        #print("Prediction ndim:", np.ndim(Prediction))
+        #print("T_test shape:", np.shape(T_test))
+        #print("Y_test shape:", np.shape(Y_test))
+        #print("A shape:", A.shape)
+        #print("Q shape:", Q.shape)
+        #print("i:", i)
+        
         A[i, np.where(T_test[i] < T_test)] = 1. * W
         Q[i, np.where(Prediction[i] > Prediction)] = 1. # give weights
 

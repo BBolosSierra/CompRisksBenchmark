@@ -653,7 +653,10 @@ def run_all_models(
     for model in models:
         for v in range(1, outer_folds + 1):
             fold_dir_model = base / model / f"outer_{v}"
+            
             cif_path = fold_dir_model / f"cif_cause_of_interest_{cause_of_interest}.parquet"
+            if not cif_path.exists():
+                cif_path = fold_dir_model / f"cif_cause_of_interest_{cause_of_interest}_opt_ibs.parquet"
 
             fold_dir_common =  base_orig / f"outer_{v}" if dataset_imputed_from else base / f"outer_{v}"
             test_path = fold_dir_common / "test.parquet"
@@ -732,14 +735,14 @@ def run_all_models(
                         err_top = err[idx]
                         plot_kwargs["xerr"] = err_top[order]
 
-                plt.figure(figsize=(10, max(4, 0.30 * k)))
-                plt.barh(y, imp_top[order], **plot_kwargs)
-                plt.yticks(y, names_top[order])
-                plt.xlabel("ΔIBS = mean(IBS_perm − IBS_base)  (higher = more important)")
-                plt.title(f"{model} permutation importance (ΔIBS) — fold {v}")
-                plt.grid(True, axis="x", alpha=0.3)
-                plt.tight_layout()
-                plt.show()
+                #plt.figure(figsize=(10, max(4, 0.30 * k)))
+                #plt.barh(y, imp_top[order], **plot_kwargs)
+                #plt.yticks(y, names_top[order])
+                #plt.xlabel("ΔIBS = mean(IBS_perm − IBS_base)  (higher = more important)")
+                #plt.title(f"{model} permutation importance (ΔIBS) — fold {v}")
+                #plt.grid(True, axis="x", alpha=0.3)
+                #plt.tight_layout()
+                #plt.show()
 
             ## plot random curvees
             if sample_curves:

@@ -196,103 +196,115 @@ class ModelRegister(ABC):
             nsamples=nsamples,
         )
     
-# wrapper for deephits vanilla mlp
-class Wrap(torch.nn.Module):
-    def __init__(self, mlp, K, T):
-        super().__init__()
-        self.mlp, self.K, self.T = mlp, K, T
-    def forward(self, x):
-        return self.mlp(x).view(x.size(0), self.K, self.T) 
-    
+
 ############################## 
 # Desurv model 
 #############################
-
 # DeSurv fit and predict cif
 class DeSurvRegister(ModelRegister):
     name = "DeSurv"
     supports_importance = True
     supports_cifshap_t = True
     perm_repeats = 5
-
-    def fit_predict_cif(self, x_tr, t_tr, e_tr, x_va, t_va, e_va, times_abs, causes, cfg, seed):
+    
+    def fit(self, x_tr, t_tr, e_tr, times_abs, causes, cfg, seed):
         torch.manual_seed(seed)
         np.random.seed(seed)
-        #scaler = StandardScaler().fit(x_tr)
-        #xs_tr = scaler.transform(x_tr).astype(np.float32)
-        #xs_va = scaler.transform(x_va).astype(np.float32)
-        xs_tr, xs_va, scaler, bin_mask = utils._scale_mixed(x_tr, x_va)
-        
+
+        x_tr = np.asarray(x_tr)
+        t_tr = np.asarray(t_tr)
+        e_tr = np.asarray(e_tr)
+
+        xs_tr, _, scaler, bin_mask = utils._scale_mixed(x_tr, x_tr)
+
         tmax = float(np.max(t_tr))
         tt_tr = (t_tr / tmax).astype(np.float32)
-        tt_va = (t_va / tmax).astype(np.float32)
-        times_norm = (times_abs / tmax).astype(np.float32)
 
-        tr_loader, va_loader = utils._make_loaders(xs_tr, tt_tr, e_tr,
-                                            xs_va, tt_va, e_va,
-                                            batch_size=cfg["batch_size"])
+        tr_loader, _ = utils._make_loaders(
+            xs_tr, tt_tr, e_tr,
+            xs_tr, tt_tr, e_tr,
+            batch_size=cfg["batch_size"]
+        )
 
         model = classes.ODESurvMultiple(
-            cfg["lr"], 
-            xs_tr.shape[1], 
+            cfg["lr"],
+            xs_tr.shape[1],
             cfg["hidden_dim"],
-            utils._count_risks(e_tr), 
+            utils._count_risks(e_tr),
             **cfg.get("extra", {})
         ).to(DEVICE)
 
-        use_val_loss_training = bool(cfg.get("use_val_loss_training", False))
-
-        model.optimize(tr_loader, 
-                       n_epochs=cfg["max_epochs"],
-                       logging_freq=1, 
-                       data_loader_val=va_loader if use_val_loss_training else None,
-                       max_wait=cfg["patience"])
+        model.optimize(
+            tr_loader,
+            n_epochs=cfg["max_epochs"],
+            logging_freq=1,
+            data_loader_val=None,
+            max_wait=cfg["patience"]
+        )
         model.eval()
 
-        last_val_loss = model.evaluate_loss(va_loader)
-
-        #store: 
         self.last_torch_model = model
         self.last_tmax = float(tmax)
+        self.last_t_chunk = int(cfg.get("t_chunk", 64))
         self.scaler = scaler
-        # keeping track of non-binary, the categoricals have been one-hot-encoded (coverted into binaries by other functions in utils)
         self.num_mask = ~bin_mask
-
-        cif_va = utils._predict_cif_chunked(
-            model, 
-            xs_va, 
-            times_norm,
-            t_chunk=cfg.get("t_chunk", 64)
-        ) 
-        # maybe we can store this
+        self.last_state_dict = model.state_dict()
         self.last_meta = {
-            "tmax": tmax,
-            # error in json if scaler is in 
-            #"scaler": scaler,
-            "best_val_loss": None if model.best_val_loss is None else float(model.best_val_loss),
-            "last_val_loss": last_val_loss,
+            "tmax": float(tmax),
             "scaler_mean": scaler.mean_.astype(float).tolist(),
             "scaler_scale": scaler.scale_.astype(float).tolist(),
+            "used_cfg": dict(cfg),
+            "train_n": int(len(x_tr)),
         }
-        self.last_state_dict = model.state_dict()
+
+        return self
+
+
+    def fit_predict_cif(self, x_tr, t_tr, e_tr, x_va, t_va, e_va, times_abs, causes, cfg, seed):
+        x_va = np.asarray(x_va)
+        t_va = np.asarray(t_va)
+        e_va = np.asarray(e_va)
+
+        self.fit(
+            x_tr=x_tr,
+            t_tr=t_tr,
+            e_tr=e_tr,
+            times_abs=times_abs,
+            causes=causes,
+            cfg=cfg,
+            seed=seed
+        )
+
+        cif_va = self.predict_cif_raw(x_va, times_abs)
+
+        #assert len(x_va) == len(t_va) == len(e_va), (
+        #    f"VA mismatch inside model: x_va={len(x_va)}, t_va={len(t_va)}, e_va={len(e_va)}"
+        #)
+        #assert cif_va.shape[0] == len(x_va), (
+        #    f"Prediction mismatch inside model: cif_va.shape={cif_va.shape}, len(x_va)={len(x_va)}"
+        #)
 
         return np.asarray(cif_va, dtype=np.float32)
-    
+
+
     def predict_cif_raw(self, x_raw, times_abs):
         x_raw = np.asarray(x_raw)
         xs = x_raw.copy()
-        xs[:, self.num_mask] = self.scaler.transform(xs[:, self.num_mask]).astype(np.float32)
 
-        times_norm = (np.asarray(times_abs, float) / self.last_tmax).astype(np.float32)
+        xs[:, self.num_mask] = self.scaler.transform(xs[:, self.num_mask]).astype(np.float32)
+        xs = xs.astype(np.float32)
+
+        times_norm = (np.asarray(times_abs, dtype=float) / self.last_tmax).astype(np.float32)
 
         cif = utils._predict_cif_chunked(
             model=self.last_torch_model,
-            X_scaled=xs.astype(np.float32),
+            X_scaled=xs,
             times_norm=times_norm,
-            t_chunk=64
+            t_chunk=self.last_t_chunk
         )
-        return np.asarray(cif, np.float32)
-    
+
+        return np.asarray(cif, dtype=np.float32)
+
 
 ################
 # Deephit
@@ -301,54 +313,56 @@ class DeSurvRegister(ModelRegister):
 # https://github.com/chl8856/DeepHit/blob/master/get_main.py
 # Decided to finally go with pycox https://github.com/havakv/pycox
 # https://nbviewer.org/github/havakv/pycox/blob/master/examples/deephit_competing_risks.ipynb
+# wrapper for deephits vanilla mlp
+class SimpleMLP(torch.nn.Module):
+    def __init__(self, mlp, K, T):
+        super().__init__()
+        self.mlp, self.K, self.T = mlp, K, T
+    def forward(self, x):
+        return self.mlp(x).view(x.size(0), self.K, self.T) 
+
+# this is directly from: https://github.com/havakv/pycox/blob/3eccdd7fd9844a060f50fdcc315659f33a2d2dc1/examples/deephit_competing_risks.ipynb#L59
+class CauseSpecificNet(torch.nn.Module):
+    """Network structure similar to the DeepHit paper, but without the residual
+    connections (for simplicity).
+    """
+    def __init__(self, in_features, num_nodes_shared, num_nodes_indiv, num_risks,
+                 out_features, batch_norm=True, dropout=None):
+        super().__init__()
+        self.shared_net = tt.practical.MLPVanilla(
+            in_features, num_nodes_shared[:-1], num_nodes_shared[-1],
+            batch_norm, dropout,
+        )
+        self.risk_nets = torch.nn.ModuleList()
+        for _ in range(num_risks):
+            net = tt.practical.MLPVanilla(
+                num_nodes_shared[-1], num_nodes_indiv, out_features,
+                batch_norm, dropout,
+            )
+            self.risk_nets.append(net)
+
+    def forward(self, input):
+        out = self.shared_net(input)
+        out = [net(out) for net in self.risk_nets]
+        out = torch.stack(out, dim=1)
+        return out
+
 class DeepHitRegister(ModelRegister):
     name = "DeepHit"
     supports_importance = True
     supports_cifshap_t: bool = True
     perm_repeats = 5 
+    def fit(self, x_tr, t_tr, e_tr, times_abs, causes, cfg, seed):
+        x_tr = np.asarray(x_tr)
+        t_tr = np.asarray(t_tr)
+        e_tr = np.asarray(e_tr)
 
-    def fit_predict_cif(self, x_tr, t_tr, e_tr, x_va, t_va, e_va, times_abs, causes, cfg, seed):
-        # so Deephit has some compatibility isssues with tensorflow 2 and then
-        # import tensorflow.compat.v1 as tf
-        # https://www.tensorflow.org/api_docs/python/tf/compat/v1#functions
-        # the I look at how to run deephit with pycox instead:
-        # https://nbviewer.org/github/havakv/pycox/blob/master/examples/deephit_competing_risks.ipynb
-
-        #tf.disable_v2_behavior()
-
-        #tf.reset_default_graph()
-        #np.random.seed(seed)
-        #tf.set_random_seed(seed)
-
-        # looking at import_data.py, they do standarization too 
-        xs_tr, xs_va, scaler, bin_mask = utils._scale_mixed(x_tr, x_va)
+        xs_tr, _, scaler, bin_mask = utils._scale_mixed(x_tr, x_tr)
         self.num_mask = ~bin_mask
         self.scaler = scaler
-        # in Deephit causes are >= 1 (censored is not an Event)
-        causes = np.asarray(causes, dtype=int) 
-        K = len(causes) # like num_Event
-        T = len(times_abs) # like num_Category
-        
-        x_dim = np.shape(xs_tr)[1]
 
-        t = np.asarray(t_tr, dtype=float).reshape(-1)
-        # it needs indexing apparently
-        #t_idx = np.searchsorted(times_abs, t, side="right") - 1
-        #t_idx = np.clip(t_idx, 0, T - 1).astype(np.int32)
-        #time_cat = t_idx[:, None]
-
-        # this needs to be 0, 1, 2 ...  where censored is 0.
-        e = np.asarray(e_tr, dtype=int).reshape(-1)
-        #label = e[:, None]
-
-        # i think they did the mask for computational purposes with tensorflow?
-        # mask 1 is to calculate the log-likelihood loss
-        # as in their code it is of: [N, K, T]
-        #mask1 = utils_DeepHit.f_get_fc_mask2(time_cat, label, K, T)
-
-        # mask 2 is to calculate the ranking loss
-        # in their code and here: [N, T]
-        #mask2 = utils_DeepHit.f_get_fc_mask3(time_cat, -1, num_Category=T)
+        causes = np.asarray(causes, dtype=int)
+        K = len(causes)
 
         cuts = np.asarray(times_abs, dtype=float)
         labtrans = LabTransDiscreteTime(cuts=cuts)
@@ -356,58 +370,68 @@ class DeepHitRegister(ModelRegister):
         dur_idx, events = labtrans.transform(t_tr, e_tr)
         y_tr = (dur_idx.astype(np.int64), events.astype(np.int64))
 
-        dur_idx_va, events_va = labtrans.transform(t_va, e_va)
-        
-        y_va = (dur_idx_va.astype(np.int64), events_va.astype(np.int64))
-
         in_features = xs_tr.shape[1]
+        ex = cfg.get("extra", {})
         num_nodes = [int(cfg["hidden_dim"]), int(cfg["hidden_dim"])]
-        dropout = float(cfg.get("extra", {}).get("dropout", 0.0))
-        T = int(labtrans.out_features) 
-        batch_norm = bool(cfg.get("extra", {}).get("batch_norm", True))
-        # just to avoid small minibach: 
-        Ntr = xs_tr.shape[0]
-        bs = int(cfg["batch_size"])
-        
-        Ntr = xs_tr.shape[0]
-        bs = int(cfg["batch_size"])
+        dropout = float(ex.get("dropout", 0.0))
+        batch_norm = bool(ex.get("batch_norm", True))
+        T = int(labtrans.out_features)
 
-        # avoiding that there is batch norm when only 1 
+        Ntr = xs_tr.shape[0]
+        bs = int(cfg["batch_size"])
         bs = min(bs, Ntr)
+
         if bs < 2:
             batch_norm = False
             bs = 1
         elif Ntr % bs == 1:
-            bs -= 1  # avoid a final batch of size 1
+            bs -= 1
             if bs < 2:
                 batch_norm = False
                 bs = 1
 
-        # need a vanilla to give to deephit
-        mlp = tt.practical.MLPVanilla(
+        #mlp = tt.practical.MLPVanilla(
+        #    in_features=in_features,
+        #    num_nodes=num_nodes,
+        #    out_features=labtrans.out_features * K,
+        #    batch_norm=batch_norm,
+        #    dropout=dropout
+        #)
+
+        #net = SimpleMLP(mlp, K, T)
+        num_layers_shared = int(ex.get("num_layers_shared", 2))
+        num_layers_indiv = int(ex.get("num_layers_indiv", 1))
+        hidden_dim_shared = int(ex.get("hidden_dim_shared", cfg["hidden_dim"]))
+        hidden_dim_indiv = int(ex.get("hidden_dim_indiv", hidden_dim_shared))
+
+        if num_layers_shared < 1:
+            raise ValueError("num_layers_shared must be >= 1")
+        if num_layers_indiv < 0:
+            raise ValueError("num_layers_indiv must be >= 0")
+
+        num_nodes_shared = [hidden_dim_shared] * num_layers_shared
+        num_nodes_indiv = [hidden_dim_indiv] * num_layers_indiv
+
+        net = CauseSpecificNet(
             in_features=in_features,
-            num_nodes=num_nodes,
-            out_features=labtrans.out_features * K,
+            num_nodes_shared=num_nodes_shared,
+            num_nodes_indiv=num_nodes_indiv,
+            num_risks=K,
+            out_features=T,
             batch_norm=batch_norm,
-            dropout= dropout
-        )
-
-        net = Wrap(mlp, K, T)
-
-        ex = cfg.get("extra", {})
+            dropout=dropout,
+    )
         opt_name = ex.get("optimizer", "adam").lower()
         lr = float(cfg["lr"])
 
         if opt_name == "adam":
             wd = float(ex.get("weight_decay", 0.0))
             optimizer = tt.optim.Adam(lr=lr, weight_decay=wd)
-
         elif opt_name == "adamwr":
             dwd = float(ex.get("decoupled_weight_decay", 0.0))
             cycle_len = int(ex.get("cycle_len", 1))
             cycle_mult = int(ex.get("cycle_multiplier", 2))
             eta_mult = float(ex.get("cycle_eta_multiplier", 0.8))
-            # inspired by the pycox notebook
             optimizer = tt.optim.AdamWR(
                 lr=lr,
                 decoupled_weight_decay=dwd,
@@ -428,123 +452,83 @@ class DeepHitRegister(ModelRegister):
             sigma=sigma,
             duration_index=labtrans.cuts,
         )
+
         epochs = int(cfg["max_epochs"])
-        patience = int(cfg["patience"])
 
-        #callbacks = [tt.callbacks.EarlyStopping(patience=patience)]
-        use_val_loss_training = bool(cfg.get("use_val_loss_training", False))
+        model.fit(
+            xs_tr, y_tr,
+            batch_size=bs,
+            epochs=epochs,
+            callbacks=None,
+            verbose=False
+        )
 
-        best_val_loss = None
-        last_val_loss = None
-
-        # https://github.com/havakv/pycox/blob/3eccdd7fd9844a060f50fdcc315659f33a2d2dc1/examples/01_introduction.ipynb#L666
-        if use_val_loss_training:
-            early_stop = tt.callbacks.EarlyStopping(patience=patience)
-            log = model.fit(
-                xs_tr, y_tr,
-                batch_size=bs,
-                epochs=epochs,
-                callbacks=[early_stop],
-                val_data=(xs_va, y_va),
-                verbose=False
-            )
-            best_val_loss = float(early_stop.cur_best)
-        else:
-            log = model.fit(
-                xs_tr, y_tr,
-                batch_size=bs,
-                epochs=epochs,
-                callbacks=None,
-                verbose=False
-            )
-            # computing the overall validation loss without the early stopping
-            last_val_loss = float(model.score_in_batches(xs_va,y_va,
-                                          batch_size=bs,
-                                          eval_=True,
-                                          mean=True,
-                                          numpy=False)["loss"].item())
-
-        #model.fit(xs_tr, y_tr, batch_size=bs, epochs=epochs, callbacks=callbacks, verbose=False)
-        
-        # save
         self.last_torch_model = model
         self.last_duration_index = np.asarray(labtrans.cuts, dtype=np.float32)
-
-        # predict
-        cif = model.predict_cif(xs_va)
-        cif_arr = np.asarray(cif, dtype=np.float32)
-        # (K, T, N) -> (N, T, K)
-        cif_dim = np.transpose(cif_arr, (2, 1, 0))
-        # json-safe meta 
         self.last_meta = {
             "scaler_mean": scaler.mean_.astype(float).tolist(),
             "scaler_scale": scaler.scale_.astype(float).tolist(),
-            "best_val_loss": best_val_loss,
-            "last_val_loss": last_val_loss
-
+            "used_cfg": dict(cfg),
+            "train_n": int(len(x_tr)),
         }
-        #hp_metric="loss", train_mode="fixed" -> uses last_val_loss
-        #hp_metric="loss", train_mode="earlystop" -> uses best_val_loss
+
+        return self
+
+
+    def fit_predict_cif(self, x_tr, t_tr, e_tr, x_va, t_va, e_va, times_abs, causes, cfg, seed):
+        x_va = np.asarray(x_va)
+        t_va = np.asarray(t_va)
+        e_va = np.asarray(e_va)
+
+        self.fit(
+            x_tr=x_tr,
+            t_tr=t_tr,
+            e_tr=e_tr,
+            times_abs=times_abs,
+            causes=causes,
+            cfg=cfg,
+            seed=seed,
+        )
+
+        xs_va = np.asarray(x_va).copy()
+        xs_va[:, self.num_mask] = self.scaler.transform(xs_va[:, self.num_mask]).astype(np.float32)
+        xs_va = xs_va.astype(np.float32)
+
+        cuts = np.asarray(times_abs, dtype=float)
+        labtrans = LabTransDiscreteTime(cuts=cuts)
+        dur_idx_va, events_va = labtrans.transform(t_va, e_va)
+        y_va = (dur_idx_va.astype(np.int64), events_va.astype(np.int64))
+
+        bs = int(cfg["batch_size"])
+        bs = min(bs, max(1, len(xs_va)))
+
+        last_val_loss = float(
+            self.last_torch_model.score_in_batches(
+                xs_va,
+                y_va,
+                batch_size=bs,
+                eval_=True,
+                mean=True,
+                numpy=False
+            )["loss"].item()
+        )
+
+        cif = self.last_torch_model.predict_cif(xs_va)
+        cif_arr = np.asarray(cif, dtype=np.float32)
+        cif_dim = np.transpose(cif_arr, (2, 1, 0))
+
+        self.last_meta["last_val_loss"] = last_val_loss
+
+        assert len(x_va) == len(t_va) == len(e_va), (
+            f"VA mismatch inside model: x_va={len(x_va)}, t_va={len(t_va)}, e_va={len(e_va)}"
+        )
+        assert cif_dim.shape[0] == len(x_va), (
+            f"Prediction mismatch inside model: cif_dim.shape={cif_dim.shape}, len(x_va)={len(x_va)}"
+        )
 
         return np.asarray(cif_dim, dtype=np.float32)
-    
-        '''
-        input_dims = {"x_dim": x_dim, "num_Event": K, "num_Category": T}
-        
-        # get grid 
-        extra_cfg = cfg.get("extra", {})
 
-        ACTIVATION_FN = {"relu": tf.nn.relu, "elu": tf.nn.elu, "tanh": tf.nn.tanh}
-        act_name = extra_cfg.get("active_fn", "relu")
 
-        network_settings = {
-            "h_dim_shared": int(extra_cfg.get("h_dim_shared", cfg["hidden_dim"])),
-            "num_layers_shared": int(extra_cfg.get("num_layers_shared", 1)),
-            "h_dim_CS": int(extra_cfg.get("h_dim_CS", cfg["hidden_dim"])),
-            "num_layers_CS": int(extra_cfg.get("num_layers_CS", 1)),
-            "active_fn": ACTIVATION_FN.get(act_name, tf.nn.relu),
-            # xavier_initializer fails: tf.contrib.layers.xavier_initializer()
-            "initial_W": tf.glorot_uniform_initializer(),
-        }
-
-        alpha = float(extra_cfg.get("alpha", 1.0))
-        beta  = float(extra_cfg.get("beta", 1.0))
-        gamma = float(extra_cfg.get("gamma", 0.0))
-        keep_prob = float(extra_cfg.get("keep_prob", 1.0))
-
-        lr = float(cfg["lr"])
-        bs = int(cfg["batch_size"])
-        epochs = int(cfg["max_epochs"])
-
-        # as in their code
-        config = tf.ConfigProto()
-        config.gpu_options.allow_growth = True
-
-        with tf.Session(config=config) as sess:
-            model = class_DeepHit.Model_DeepHit(sess, "DeepHit", input_dims, network_settings)
-            sess.run(tf.global_variables_initializer())
-
-            # in their code, they split around here, 
-            # but we alredy did that
-            N = xs_tr.shape[0]
-            idx = np.arange(N)
-
-            for ep in range(epochs):
-                np.random.shuffle(idx)
-                for j in range(0, N, bs):
-                    b = idx[j:j+bs]
-                    #DATA = (xs_tr[b], e[b].astype(np.float32), time_cat[b].astype(np.float32))
-                    #MASK = (mask1[b], mask2[b])
-                    x_mb = xs_tr[b].astype(np.float32)
-                    k_mb = e[b].astype(np.float32).reshape(-1, 1)
-                    t_mb = time_cat[b].astype(np.float32).reshape(-1, 1)
-                    DATA = (x_mb, k_mb, t_mb)
-
-                    MASK = (mask1[b].astype(np.float32), mask2[b].astype(np.float32))
-                    PARAMETERS = (alpha, beta, gamma)
-                    model.train(DATA, MASK, PARAMETERS, keep_prob, lr)
-        return '''
-    # for the extract of features
     def predict_cif_raw(self, x_raw, times_abs):
         x_raw = np.asarray(x_raw)
         xs = x_raw.copy()
@@ -554,28 +538,17 @@ class DeepHitRegister(ModelRegister):
 
         cif = self.last_torch_model.predict_cif(xs)
         cif_arr = np.asarray(cif, dtype=np.float32)
-
         cif_dim = np.transpose(cif_arr, (2, 1, 0))
 
-        # just making sure we have the right times.
         model_times = np.asarray(self.last_duration_index, dtype=float)
         req_times = np.asarray(times_abs, dtype=float)
 
         idx = np.searchsorted(model_times, req_times)
 
-        # require exact match
         if np.any(idx >= len(model_times)) or np.any(model_times[idx] != req_times):
             raise ValueError(
                 "Requested times_abs are not exactly contained in DeepHit duration_index. "
                 f"Requested={req_times}, model_times={model_times}"
             )
+
         return cif_dim[:, idx, :]
-
-#################################################
-
-
-# register here any other model
-
-
-#################################################
-

@@ -1,7 +1,7 @@
 ### HP GRIDS
 
 
-HP_GRID_DEFAULT_DESURV = [
+'''HP_GRID_DEFAULT_DESURV = [
         {"hidden_dim": 32,  "lr": 3e-4,  "batch_size": 128, "extra": {}},
         {"hidden_dim": 32,  "lr": 1e-3,  "batch_size": 128, "extra": {}},
         {"hidden_dim": 64,  "lr": 3e-4,  "batch_size": 128, "extra": {}},
@@ -25,7 +25,34 @@ HP_GRID_DEFAULT_DESURV = [
         # high capacity only under strong regularization + small LR
         {"hidden_dim": 64, "lr": 5e-5,  "batch_size": 256, "extra": {"dropout": 0.2, "weight_decay": 5e-4}},
         {"hidden_dim": 64, "lr": 1e-4,  "batch_size": 256, "extra": {"dropout": 0.3, "weight_decay": 1e-3}}, 
-    ]
+    ]'''
+
+HP_GRID_DEFAULT_DESURV = [
+    {"hidden_dim": 32,  "lr": 3e-4,  "batch_size": 32,  "extra": {}},
+    {"hidden_dim": 32,  "lr": 1e-3,  "batch_size": 32,  "extra": {}},
+    {"hidden_dim": 64,  "lr": 3e-4,  "batch_size": 32,  "extra": {}},
+    {"hidden_dim": 64,  "lr": 1e-3,  "batch_size": 32,  "extra": {}},
+    {"hidden_dim": 128, "lr": 3e-4,  "batch_size": 32,  "extra": {}},
+    {"hidden_dim": 128, "lr": 1e-3,  "batch_size": 32,  "extra": {}},
+    # adding dropouts and weight decay
+    {"hidden_dim": 16,  "lr": 1e-4,  "batch_size": 32,  "extra": {"dropout": 0.0, "weight_decay": 1e-4}},
+    # smaller steps, good for imputation + one-hot
+    {"hidden_dim": 16,  "lr": 5e-5,  "batch_size": 128, "extra": {"dropout": 0.0, "weight_decay": 1e-4}},
+    {"hidden_dim": 16,  "lr": 1e-4,  "batch_size": 128, "extra": {"dropout": 0.1, "weight_decay": 1e-4}},
+    {"hidden_dim": 16,  "lr": 2e-4,  "batch_size": 128, "extra": {"dropout": 0.1, "weight_decay": 1e-4}},
+    # probe higher regularization (imputation noise tends to want this)
+    {"hidden_dim": 16,  "lr": 1e-4,  "batch_size": 128, "extra": {"dropout": 0.1, "weight_decay": 5e-4}},
+    {"hidden_dim": 16,  "lr": 1e-4,  "batch_size": 128, "extra": {"dropout": 0.2, "weight_decay": 1e-3}},
+    # moderate capacity
+    {"hidden_dim": 32,  "lr": 5e-5,  "batch_size": 128, "extra": {"dropout": 0.1, "weight_decay": 1e-4}},
+    {"hidden_dim": 32,  "lr": 1e-4,  "batch_size": 128, "extra": {"dropout": 0.1, "weight_decay": 1e-4}},
+    {"hidden_dim": 32,  "lr": 1e-4,  "batch_size": 128, "extra": {"dropout": 0.2, "weight_decay": 5e-4}},
+    {"hidden_dim": 32,  "lr": 2e-4,  "batch_size": 128, "extra": {"dropout": 0.2, "weight_decay": 1e-4}},
+    # high capacity only under strong regularization + small LR
+    {"hidden_dim": 64,  "lr": 5e-5,  "batch_size": 128, "extra": {"dropout": 0.2, "weight_decay": 5e-4}},
+    {"hidden_dim": 64,  "lr": 1e-4,  "batch_size": 128, "extra": {"dropout": 0.3, "weight_decay": 1e-3}},
+]
+
 
 
 

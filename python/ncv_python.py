@@ -137,53 +137,45 @@ def _fit_inner(registered_model: ModelRegister,
         return float(ibs_per_cause[ci_target])
 
     elif hp_metric == "loss":
-        meta = getattr(registered_model, "last_meta", {})
-        if train_mode == "earlystop":
-            score = meta.get("best_val_loss", None)
-            if score is None:
-                raise RuntimeError(
-                    f"Model {registered_model.name} does not provide best_val_loss for hp_metric='loss' with train_mode='earlystop'"
-                )
-            return float(score)
-
-        elif train_mode == "fixed":
-            score = meta.get("last_val_loss", None)
-            if score is None:
-                raise RuntimeError(
-                    f"Model {registered_model.name} does not provide last_val_loss for hp_metric='loss' with train_mode='fixed'"
-                )
-            return float(score)
+        raise RuntimeError(
+            f"Errors during implementation, only fixed for now"
+            )
 
     else:
         raise ValueError(f"Unknown hp_metric: {hp_metric}")
 
-def _refit_and_predict(
+def _refit_and_predict_outer(
     registered_model: ModelRegister,
     x_tr, t_tr, e_tr,
-    x_te, t_te, e_te,
+    x_te,
     times_abs, causes,
-    best_cfg, seed, max_epochs, patience,
-    train_mode: str
+    best_cfg, seed, max_epochs, patience
 ):
     cfg = dict(best_cfg)
     cfg["max_epochs"] = max_epochs
     cfg["patience"] = patience
-    cfg["use_val_loss_training"] = (train_mode == "earlystop")
 
-    cif = registered_model.fit_predict_cif(x_tr, t_tr, e_tr, x_te, t_te, e_te, times_abs, causes, cfg, seed)
+    registered_model.fit(
+        x_tr=x_tr,
+        t_tr=t_tr,
+        e_tr=e_tr,
+        times_abs=times_abs,
+        causes=causes,
+        cfg=cfg,
+        seed=seed,
+    )
+
+    cif = registered_model.predict_cif_raw(x_te, times_abs)
 
     meta = {
         "model": registered_model.name,
         "seed": int(seed),
-        "best_cfg": best_cfg,
-
+        "best_cfg": dict(best_cfg),
     }
     if hasattr(registered_model, "last_meta"):
         meta.update(registered_model.last_meta)
 
     return np.asarray(cif, np.float32), meta
-
-
 
 # adapting the run fold to IBS hyperparameter selection
 # mirroring the nested_cv.R 
@@ -409,19 +401,19 @@ def run_fold(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root:
         s_m = s_refit + 10_000 * m
         torch.manual_seed(s_m)
         np.random.seed(s_m)
-
-        cif_m, meta_m = _refit_and_predict(
+        
+        # refit and predict uses the best cfg and fits 
+        # and predicts on train
+        cif_m, meta_m = _refit_and_predict_outer(
             registered_model,
             o["x_tr"], o["t_tr"], o["e_tr"],
-            o["x_te"], o["t_te"], o["e_te"],
+            o["x_te"],
             times_abs=times_abs,
             causes=causes,
             best_cfg=best_cfg,
-            seed=s_m, # s_k before, had a mistake. 
+            seed=s_m,
             max_epochs=max_epochs,
-            patience=patience, 
-            train_mode=train_mode
-        )
+            patience=patience)
 
         preds.append(np.asarray(cif_m, np.float32))
         metas.append(meta_m)
@@ -431,7 +423,6 @@ def run_fold(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root:
             cif_cal_m = registered_model.predict_cif_raw(o["x_cal"], times_abs)
             preds_cal.append(np.asarray(cif_cal_m, np.float32))
             
-        
         # for test...
         # importance for this imputation
         imp_payload = registered_model.extract_importance(
@@ -572,18 +563,18 @@ def run_fold(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data_dir", type=str, default="../BenchResults/METABRIC_conformal")
+    ap.add_argument("--data_dir", type=str, default="../BenchResults/SYN_DEEPHIT")
     ap.add_argument("--hp_metric", type=str, default="ibs", choices=["ibs", "loss"], 
                     help="Metric used for inner-loop hyperparameter selection")
     ap.add_argument("--train_mode",type=str,default="fixed",choices=["fixed", "earlystop"], help="Whether to use validation-based early stopping during training")
     ap.add_argument("--out_root", type=str, default="../BenchResults/")
     ap.add_argument("--outer_folds", type=int, default=None, help="override; else read from manifest.json")
-    ap.add_argument("--model", type=str, default="DeSurv")
-    ap.add_argument("--dataset", type=str, default="METABRIC_conformal")
+    ap.add_argument("--model", type=str, default="DeepHit")
+    ap.add_argument("--dataset", type=str, default="SYN_DEEPHIT")
     ap.add_argument("--cause_of_interest", type=int, default=1)
     ap.add_argument("--seed", type=int, default=123)
-    ap.add_argument("--max_epochs", type=int, default=300)
-    ap.add_argument("--patience", type=int, default=20)
+    ap.add_argument("--max_epochs", type=int, default=300) # 300 epochs used in DeSurv paper
+    ap.add_argument("--patience", type=int, default=20) # not used
     args = ap.parse_args()
 
     training = True
@@ -630,7 +621,7 @@ def main():
                 max_epochs=args.max_epochs, patience=args.patience, cause_of_interest = args.cause_of_interest,
                 HP_GRID = HP_GRID, 
                 # shap stuff
-                do_cifshap_t=False,
+                do_cifshap_t=True,
                 cifshap_bg_size=50,
                 cifshap_n_explain=25,
                 cifshap_time_idx=None,
