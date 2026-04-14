@@ -348,6 +348,7 @@ class CauseSpecificNet(torch.nn.Module):
         out = torch.stack(out, dim=1)
         return out
 
+# this is actually very important, borrowed from pycox notebook
 class LabTransform(LabTransDiscreteTime):
     def transform(self, durations, events):
         durations, is_event = super().transform(durations, events > 0)
@@ -511,7 +512,8 @@ class DeepHitRegister(ModelRegister):
         xs_va = xs_va.astype(np.float32)
 
         cuts = np.asarray(times_abs, dtype=float)
-        labtrans = LabTransDiscreteTime(cuts=cuts)
+        #labtrans = LabTransDiscreteTime(cuts=cuts)
+        labtrans = LabTransform(cuts=cuts)
         dur_idx_va, events_va = labtrans.transform(t_va, e_va)
         y_va = (dur_idx_va.astype(np.int64), events_va.astype(np.int64))
 

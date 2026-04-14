@@ -577,7 +577,9 @@ def score_from_cifs_weighted(
         events=Y_test_ctd.astype(np.int32),
         cif=cif_cause,
         cif_idx=cif_idx,
-        cause_of_interest=cause_of_interest
+        cause_of_interest=cause_of_interest, 
+        method = "adj_antolini"
+
     )
 
     out_dict = {
