@@ -534,6 +534,7 @@ def score_from_cifs_weighted(
     T_test_full = test_df[time_col].to_numpy(dtype=float)
     status_test = test_df[status_col].to_numpy()
 
+    ## very important 
     Y_test_ctd = (status_test == cause_of_interest).astype(int)
     
     c_deephit = {}
@@ -575,7 +576,8 @@ def score_from_cifs_weighted(
         durations=T_test_full.astype(float),
         events=Y_test_ctd.astype(np.int32),
         cif=cif_cause,
-        cif_idx=cif_idx
+        cif_idx=cif_idx,
+        cause_of_interest=cause_of_interest
     )
 
     out_dict = {

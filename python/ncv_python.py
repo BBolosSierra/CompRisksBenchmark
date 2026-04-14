@@ -563,14 +563,14 @@ def run_fold(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data_dir", type=str, default="../BenchResults/SYN_DEEPHIT")
+    ap.add_argument("--data_dir", type=str, default="../BenchResults/METABRIC")
     ap.add_argument("--hp_metric", type=str, default="ibs", choices=["ibs", "loss"], 
                     help="Metric used for inner-loop hyperparameter selection")
     ap.add_argument("--train_mode",type=str,default="fixed",choices=["fixed", "earlystop"], help="Whether to use validation-based early stopping during training")
     ap.add_argument("--out_root", type=str, default="../BenchResults/")
     ap.add_argument("--outer_folds", type=int, default=None, help="override; else read from manifest.json")
     ap.add_argument("--model", type=str, default="DeepHit")
-    ap.add_argument("--dataset", type=str, default="SYN_DEEPHIT")
+    ap.add_argument("--dataset", type=str, default="METABRIC")
     ap.add_argument("--cause_of_interest", type=int, default=1)
     ap.add_argument("--seed", type=int, default=123)
     ap.add_argument("--max_epochs", type=int, default=300) # 300 epochs used in DeSurv paper
@@ -613,7 +613,7 @@ def main():
 
     if training:
         paths = []
-        for v in range(1, V + 1):
+        for v in range(1, V+1):
             # best hyperparameters based on IBS
             p = run_fold(
                 v=v, man=man, times_abs=times, data_dir=data_dir, out_root=out_root, train_mode=args.train_mode,

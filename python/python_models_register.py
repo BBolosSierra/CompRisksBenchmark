@@ -50,6 +50,7 @@ import classes # Desurv classes
 import class_DeepHit # Deephit classes
 import torchtuples as tt
 from pycox.models import DeepHit
+# we will use the custom from pycox notebook too:
 from pycox.preprocessing.label_transforms import LabTransDiscreteTime
 
 import hyperparam_dics
@@ -347,6 +348,12 @@ class CauseSpecificNet(torch.nn.Module):
         out = torch.stack(out, dim=1)
         return out
 
+class LabTransform(LabTransDiscreteTime):
+    def transform(self, durations, events):
+        durations, is_event = super().transform(durations, events > 0)
+        events[is_event == 0] = 0
+        return durations, events.astype('int64')
+    
 class DeepHitRegister(ModelRegister):
     name = "DeepHit"
     supports_importance = True
@@ -364,15 +371,24 @@ class DeepHitRegister(ModelRegister):
         causes = np.asarray(causes, dtype=int)
         K = len(causes)
 
-        cuts = np.asarray(times_abs, dtype=float)
-        labtrans = LabTransDiscreteTime(cuts=cuts)
+        cuts = np.asarray(times_abs, dtype=np.float32)
 
+        if cuts.ndim != 1:
+            raise ValueError("times_abs must be 1D")
+        if len(cuts) < 2:
+            raise ValueError("times_abs must contain at least 2 time points")
+        if not np.all(np.isfinite(cuts)):
+            raise ValueError("times_abs contains non-finite values")
+        if not np.all(np.diff(cuts) > 0):
+            raise ValueError("times_abs must be strictly increasing")
+        
+        labtrans = LabTransform(cuts=cuts)
         dur_idx, events = labtrans.transform(t_tr, e_tr)
         y_tr = (dur_idx.astype(np.int64), events.astype(np.int64))
 
         in_features = xs_tr.shape[1]
         ex = cfg.get("extra", {})
-        num_nodes = [int(cfg["hidden_dim"]), int(cfg["hidden_dim"])]
+        #num_nodes = [int(cfg["hidden_dim"]), int(cfg["hidden_dim"])]
         dropout = float(ex.get("dropout", 0.0))
         batch_norm = bool(ex.get("batch_norm", True))
         T = int(labtrans.out_features)

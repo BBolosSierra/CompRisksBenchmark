@@ -104,7 +104,7 @@ def weighted_c_index(T_train, Y_train, Prediction, T_test, Y_test, Time):
         #print("A shape:", A.shape)
         #print("Q shape:", Q.shape)
         #print("i:", i)
-        
+
         A[i, np.where(T_test[i] < T_test)] = 1. * W
         Q[i, np.where(Prediction[i] > Prediction)] = 1. # give weights
 
@@ -231,13 +231,30 @@ def concordance_td(durations, events, surv, surv_idx, method='adj_antolini'):
     return ValueError(f"Need 'method' to be e.g. 'antolini', got '{method}'.")
 
 
-#### let's do some modifications to this code to get:
-### 1) A version of antolini that works with CIFs
-### 1) + 2) That accounts for competing risks
-### 1) + 2) + 3) That also has ipcw adjustment. 
-
 ### VERSION 1  
 ## swaping the order of s_i < s_j... s_i -> cif_i, from survival to CIF. 
+
+### adj antolini
+
+@numba.jit(nopython=True)
+def _is_comparable_1(t_i, t_j, d_i, d_j):
+    return ((t_i < t_j) & d_i) | ((t_i == t_j) & (d_i | d_j))
+
+@numba.jit(nopython=True)
+def _is_concordant_1(cif_i, cif_j, t_i, t_j, d_i, d_j):
+    conc = 0.
+    if t_i < t_j:
+        conc = (cif_i > cif_j) + (cif_i == cif_j) * 0.5
+    elif t_i == t_j: 
+        if d_i & d_j:
+            conc = 1. - (cif_i != cif_j) * 0.5
+        elif d_i:
+            conc = (cif_i > cif_j) + (cif_i == cif_j) * 0.5  # different from RSF paper.
+        elif d_j:
+            conc = (cif_i < cif_j) + (cif_i == cif_j) * 0.5  # different from RSF paper.
+    return conc * _is_comparable_1(t_i, t_j, d_i, d_j)
+
+### antolini
 
 @numba.jit(nopython=True)
 def _is_comparable_antolini_1(t_i, t_j, d_i, d_j):
@@ -246,6 +263,8 @@ def _is_comparable_antolini_1(t_i, t_j, d_i, d_j):
 @numba.jit(nopython=True)
 def _is_concordant_antolini_1(cif_i, cif_j, t_i, t_j, d_i, d_j):
     return (cif_i > cif_j) & _is_comparable_antolini_1(t_i, t_j, d_i, d_j)
+
+## common to both
 
 @numba.jit(nopython=True, parallel=True)
 def _sum_comparable_1(t, d, is_comparable_func):
@@ -267,15 +286,30 @@ def _sum_concordant_disc_1(cif, t, d, cif_idx, is_concordant_func):
                 count += is_concordant_func(cif[idx, i], cif[idx, j], t[i], t[j], d[i], d[j])
     return count
 
-def concordance_td_pycox(durations, events, cif, cif_idx):
+def concordance_td_pycox(durations, events, cif, cif_idx, method = "adj_antolini", cause_of_interest=None):
     if np.isfortran(cif):
         cif = np.array(cif, order='C')
+
     assert durations.shape[0] == cif.shape[1] == cif_idx.shape[0] == events.shape[0]
     assert type(durations) is type(events) is type(cif) is type(cif_idx) is np.ndarray
     if events.dtype in ('float', 'float32'):
         events = events.astype('int32')
-    # no adj 
-    is_concordant = _is_concordant_antolini_1
-    is_comparable = _is_comparable_antolini_1
-    return (_sum_concordant_disc_1(cif, durations, events, cif_idx, is_concordant) /
-            _sum_comparable_1(durations, events, is_comparable))
+
+    # although we are already doing this before calling the function,
+    # we make it explicit here for others to use
+    # it is very important for CR settings, as we only wanna evaluate the 
+    # cause of interest.
+    #d = (events == cause_of_interest).astype(np.int32)
+    # this is coded now inside of prior funcion
+
+    if method == "adj_antolini":
+        is_concordant = _is_concordant_1
+        is_comparable = _is_comparable_1
+        return (_sum_concordant_disc_1(cif, durations, events, cif_idx, is_concordant) /
+                _sum_comparable_1(durations, events, is_comparable))
+    # no adj
+    if method == "antolini":
+        is_concordant = _is_concordant_antolini_1
+        is_comparable = _is_comparable_antolini_1
+        return (_sum_concordant_disc_1(cif, durations, events, cif_idx, is_concordant) /
+                _sum_comparable_1(durations, events, is_comparable))
