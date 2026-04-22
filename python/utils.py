@@ -420,14 +420,13 @@ def _export_predictions(out_dir, cif, te_idx, t_te, e_te, times_abs, causes, met
     (out_dir / meta_name).write_text(json.dumps(meta, indent=2))
 
 
-import numpy as np
-
 def perm_importance_delta_ibs(
     predict_cif_raw, 
     x_te_raw, t_te, e_te,
     times_abs, causes,
     cause_of_interest: int,
     seed: int,
+    scale: bool,
     n_repeats: int = 5,
 ):
     x_te_raw = np.asarray(x_te_raw)
@@ -440,7 +439,7 @@ def perm_importance_delta_ibs(
     rng = np.random.default_rng(int(seed))
 
     # baseline
-    cif0 = np.asarray(predict_cif_raw(x_te_raw, times_abs), np.float32) 
+    cif0 = np.asarray(predict_cif_raw(x_te_raw, times_abs, scale), np.float32) 
     cif0_r = np.transpose(cif0, (0, 2, 1))
 
     ci = int(np.where(causes == int(cause_of_interest))[0][0])
@@ -456,7 +455,7 @@ def perm_importance_delta_ibs(
             perm = rng.permutation(n)
             x_p[:, j] = x_p[perm, j]
 
-            cifp = np.asarray(predict_cif_raw(x_p, times_abs), np.float32)
+            cifp = np.asarray(predict_cif_raw(x_p, times_abs, scale), np.float32)
             cifp_r = np.transpose(cifp, (0, 2, 1)) 
 
             ibsp_all = compute_ibs_from_r(t_te, e_te, cifp_r, times_abs, causes)

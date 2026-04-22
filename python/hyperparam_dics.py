@@ -238,13 +238,29 @@ HP_GRID_DEFAULT_DEEPHIT = [
             "optimizer": "adam", "weight_decay": 1e-4,
             "alpha": 0.9, "sigma": 0.1
         }
+    }, 
+    {
+        "hidden_dim": 54,
+        "lr": 1e-2,
+        "batch_size": 32,
+        "extra": {
+            "num_layers_shared": 2,
+            "num_layers_indiv": 1,
+            "hidden_dim_indiv": 32,
+            "batch_norm": True,
+            "dropout": 0.1,
+            "optimizer": "adamwr",
+            "decoupled_weight_decay": 1e-2,
+            "cycle_len": 1,
+            "cycle_multiplier": 2,
+            "cycle_eta_multiplier": 0.8,
+            "alpha": 0.2,
+            "sigma": 0.1
+        }
     }
 ]
 
 #### For my specifc real world dataset: 
-
-
-
 # AdamWR: faster exploration
 '''{
     "hidden_dim": 32, "lr": 1e-2, "batch_size": 128,

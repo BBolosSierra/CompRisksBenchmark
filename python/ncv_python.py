@@ -113,7 +113,8 @@ def _fit_inner(registered_model: ModelRegister,
                seed, max_epochs, patience, 
                cause_of_interest: int,
                hp_metric: str, 
-               train_mode: str):
+               train_mode: str, 
+               scale: str):
 
     cfg = dict(cfg)
     cfg["max_epochs"] = max_epochs
@@ -124,7 +125,7 @@ def _fit_inner(registered_model: ModelRegister,
     cif_va = registered_model.fit_predict_cif(
         x_tr, t_tr, e_tr,
         x_va, t_va, e_va,
-        times_abs, causes, cfg, seed
+        times_abs, causes, cfg, seed, scale
     )
 
     if hp_metric == "ibs":
@@ -149,7 +150,7 @@ def _refit_and_predict_outer(
     x_tr, t_tr, e_tr,
     x_te,
     times_abs, causes,
-    best_cfg, seed, max_epochs, patience
+    best_cfg, seed, max_epochs, patience, scale,
 ):
     cfg = dict(best_cfg)
     cfg["max_epochs"] = max_epochs
@@ -163,9 +164,12 @@ def _refit_and_predict_outer(
         causes=causes,
         cfg=cfg,
         seed=seed,
+        scale=scale
     )
 
-    cif = registered_model.predict_cif_raw(x_te, times_abs)
+    cif = registered_model.predict_cif_raw(x_raw=x_te, 
+                                           times_abs = times_abs, 
+                                           scale = scale)
 
     meta = {
         "model": registered_model.name,
@@ -182,9 +186,10 @@ def _refit_and_predict_outer(
 def run_fold(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root: Path,
              dataset: str, model: str, seed_base: int, max_epochs: int, patience: int,
              cause_of_interest: int, HP_GRID: dict, *,do_cifshap_t: bool = False,
-             cifshap_bg_size: int = 50,
+             scale: bool = True, 
              hp_metric: str = "ibs",
              train_mode: str = "fixed",
+             cifshap_bg_size: int = 50,
              cifshap_n_explain: int = 25,
              cifshap_time_idx=None,
              cifshap_nsamples: int = 100,) -> Path:
@@ -277,7 +282,8 @@ def run_fold(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root:
                         cfg, times_abs=times_abs, causes=causes,
                         seed = s_k, max_epochs=max_epochs, patience=patience,
                         cause_of_interest=cause_of_interest, hp_metric=hp_metric, 
-                        train_mode=train_mode
+                        train_mode=train_mode,
+                        scale = scale,
                     )
                     #ibs_ks.append(np.asarray(ibs_k, float))
                     #ibs_ks.append(float(np.asarray(ibs_k)[ci_target]))
@@ -306,7 +312,9 @@ def run_fold(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root:
                     ref["x_tr"][va_idx], ref["t_tr"][va_idx], ref["e_tr"][va_idx],
                     cfg, times_abs=times_abs, causes=causes,
                     seed = s, max_epochs=max_epochs, patience=patience,
-                    cause_of_interest=cause_of_interest, hp_metric=hp_metric, train_mode=train_mode
+                    cause_of_interest=cause_of_interest, hp_metric=hp_metric, 
+                    train_mode=train_mode,
+                    scale = scale,
                 )
 
                 cfg_mat[fi, gi] = float(score_out)
@@ -396,7 +404,7 @@ def run_fold(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root:
             colnames if colnames is not None else [f"x{j}" for j in range(o0["x_te"].shape[1])]
         )
 
-    # going throught the outer loop
+    # going throught the outer loop, which might contain imputed datasets
     for m, o in enumerate(outer_items, start=1):
         s_m = s_refit + 10_000 * m
         torch.manual_seed(s_m)
@@ -413,16 +421,17 @@ def run_fold(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root:
             best_cfg=best_cfg,
             seed=s_m,
             max_epochs=max_epochs,
-            patience=patience)
+            patience=patience, 
+            scale = scale)
 
         preds.append(np.asarray(cif_m, np.float32))
         metas.append(meta_m)
 
-        ## if calib
+        # if conformal
         if has_calibration:
-            cif_cal_m = registered_model.predict_cif_raw(o["x_cal"], times_abs)
+            cif_cal_m = registered_model.predict_cif_raw(o["x_cal"], times_abs, scale=scale)
             preds_cal.append(np.asarray(cif_cal_m, np.float32))
-            
+
         # for test...
         # importance for this imputation
         imp_payload = registered_model.extract_importance(
@@ -430,64 +439,10 @@ def run_fold(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root:
             times_abs=times_abs, causes=causes,
             cause_of_interest=int(cause_of_interest),
             seed=int(s_m),
+            scale = scale
         )
         if imp_payload is not None:
             imprt_items.append(imp_payload["imprt"])
-
-        ###
-        if DEVICE.type == "cuda":
-            torch.cuda.empty_cache()
-
-        # pool across imputations (mean)
-        if len(preds) == 1:
-            cif = preds[0]
-            meta = metas[0]
-        else:
-            cif = np.mean(np.stack(preds, axis=0), axis=0)
-            meta = {
-                "pooled": True,
-                "m": int(len(preds)),
-                "cause_of_interest": int(cause_of_interest),
-                "meta_per_imputation": metas,
-            }
-
-        utils._export_predictions(
-            out_dir,
-            cif,
-            o0["te_id"],
-            o0["t_te"],
-            o0["e_te"],
-            times_abs,
-            causes,
-            meta,
-            cause_of_interest
-        )
-
-        # if conformal
-        if has_calibration:
-            if len(preds_cal) == 1:
-                cif_cal = preds_cal[0]
-                meta_cal = metas[0]
-            else:
-                cif_cal = np.mean(np.stack(preds_cal, axis=0), axis=0)
-                meta_cal = {
-                    "pooled": True,
-                    "m": int(len(preds_cal)),
-                    "cause_of_interest": int(cause_of_interest),
-                    "meta_per_imputation": metas,}
-
-            utils._export_predictions(
-                out_dir,
-                cif_cal,
-                o0["cal_id"],
-                o0["t_cal"],
-                o0["e_cal"],
-                times_abs,
-                causes,
-                meta_cal,
-                cause_of_interest,
-                split="calib",
-            )
 
         if do_cifshap_t:
             x_bg = np.asarray(o["x_tr"], dtype=float)
@@ -507,6 +462,7 @@ def run_fold(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root:
                 feature_names=cifshap_feature_names,
                 nsamples=int(cifshap_nsamples),
                 seed=int(s_m),
+                scale = scale,
             )
 
             if cifshap_payload is not None:
@@ -515,6 +471,58 @@ def run_fold(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root:
                 if cifshap_te_id is None:
                     cifshap_te_id = te_id_explain
 
+        if DEVICE.type == "cuda":
+            torch.cuda.empty_cache()
+
+    # pool across imputations (mean)
+    if len(preds) == 1:
+        cif = preds[0]
+        meta = metas[0]
+    else:
+        cif = np.mean(np.stack(preds, axis=0), axis=0)
+        meta = {
+            "pooled": True,
+            "m": int(len(preds)),
+            "cause_of_interest": int(cause_of_interest),
+            "meta_per_imputation": metas,
+        }
+
+    utils._export_predictions(
+        out_dir,
+        cif,
+        o0["te_id"],
+        o0["t_te"],
+        o0["e_te"],
+        times_abs,
+        causes,
+        meta,
+        cause_of_interest
+    )
+        
+    if has_calibration and len(preds_cal) > 0:
+        if len(preds_cal) == 1:
+            cif_cal = preds_cal[0]
+            meta_cal = metas[0]
+        else:
+            cif_cal = np.mean(np.stack(preds_cal, axis=0), axis=0)
+            meta_cal = {
+                "pooled": True,
+                "m": int(len(preds_cal)),
+                "cause_of_interest": int(cause_of_interest),
+                "meta_per_imputation": metas,
+            }
+        utils._export_predictions(
+            out_dir,
+            cif_cal,
+            o0["cal_id"],
+            o0["t_cal"],
+            o0["e_cal"],
+            times_abs,
+            causes,
+            meta_cal,
+            cause_of_interest,
+            split="calib",
+        )
 
     # pool importance
     if len(imprt_items) > 0:
@@ -563,18 +571,19 @@ def run_fold(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data_dir", type=str, default="../BenchResults/METABRIC")
+    ap.add_argument("--data_dir", type=str, default="../BenchResults/SYN_DEEPHIT")
     ap.add_argument("--hp_metric", type=str, default="ibs", choices=["ibs", "loss"], 
                     help="Metric used for inner-loop hyperparameter selection")
     ap.add_argument("--train_mode",type=str,default="fixed",choices=["fixed", "earlystop"], help="Whether to use validation-based early stopping during training")
     ap.add_argument("--out_root", type=str, default="../BenchResults/")
     ap.add_argument("--outer_folds", type=int, default=None, help="override; else read from manifest.json")
     ap.add_argument("--model", type=str, default="DeepHit")
-    ap.add_argument("--dataset", type=str, default="METABRIC")
+    ap.add_argument("--dataset", type=str, default="SYN_DEEPHIT")
     ap.add_argument("--cause_of_interest", type=int, default=1)
     ap.add_argument("--seed", type=int, default=123)
     ap.add_argument("--max_epochs", type=int, default=300) # 300 epochs used in DeSurv paper
     ap.add_argument("--patience", type=int, default=20) # not used
+    ap.add_argument("--scale", type=bool, default=True) # synthetic deephit does need fasle
     args = ap.parse_args()
 
     training = True
@@ -602,11 +611,11 @@ def main():
         HP_GRID = HP_GRID_DEFAULT_DEEPHIT
     elif args.dataset in datasets and args.model == "DeSurv":
         HP_GRID = HP_GRID_DEFAULT_DESURV
-    elif "GRI" in args.dataset and args.model == "DeSurv":
-        HP_GRID = HP_GRID_GRI_DESURV
-    elif "GRI" in args.dataset and args.model == "DeepHit":
+#    elif "GRI" in args.dataset and args.model == "DeSurv":
+#        HP_GRID = HP_GRID_GRI_DESURV
+#    elif "GRI" in args.dataset and args.model == "DeepHit":
         #HP_GRID = HP_GRID_GRI_DEEPHIT
-        HP_GRID = HP_GRID_GRI_DEEPHIT
+#        HP_GRID = HP_GRID_GRI_DEEPHIT
     else: 
         print("Hyperparameter grid not given.")
         raise 
@@ -620,6 +629,8 @@ def main():
                 dataset=args.dataset, model=args.model, seed_base=args.seed, hp_metric=args.hp_metric, 
                 max_epochs=args.max_epochs, patience=args.patience, cause_of_interest = args.cause_of_interest,
                 HP_GRID = HP_GRID, 
+                # dataset scaling?
+                scale = True,
                 # shap stuff
                 do_cifshap_t=True,
                 cifshap_bg_size=50,

@@ -76,10 +76,10 @@ class ModelRegister(ABC):
 
     @abstractmethod
     #def fit_predict_cif(self, x_tr, t_tr, e_tr, x_te, times_abs, causes, cfg, seed):
-    def fit_predict_cif(self, x_tr, t_tr, e_tr, x_va, t_va, e_va, times_abs, causes, cfg, seed):
+    def fit_predict_cif(self, x_tr, t_tr, e_tr, x_va, t_va, e_va, times_abs, causes, cfg, seed, scale):
         raise NotImplementedError
     
-    def extract_importance(self, *, x_te, t_te, e_te, times_abs, causes, cause_of_interest: int, seed: int):
+    def extract_importance(self, *, x_te, t_te, e_te, times_abs, causes, cause_of_interest: int, seed: int, scale: bool):
         if not self.supports_importance:
             return None
         imprt, ibs0 = utils.perm_importance_delta_ibs(
@@ -89,6 +89,7 @@ class ModelRegister(ABC):
             cause_of_interest=cause_of_interest,
             seed=seed,
             n_repeats=int(self.perm_repeats),
+            scale = scale
         )
         return {"imprt": imprt, "ibs0": ibs0}
     
@@ -101,6 +102,7 @@ class ModelRegister(ABC):
         cause_of_interest: int,
         feature_names=None,
         nsamples=100,
+        scale
     ):
         """
         Minimal CifSHAP(t) using shap.KernelExplainer.
@@ -126,7 +128,7 @@ class ModelRegister(ABC):
         cause_idx = int(cause_of_interest) - 1
 
         # sanity check on output shape
-        test_pred = self.predict_cif_raw(x_explain[: min(2, n_explain)], times_abs[: min(2, T)])
+        test_pred = self.predict_cif_raw(x_explain[: min(2, n_explain)], times_abs[: min(2, T)], scale = scale)
         test_pred = np.asarray(test_pred)
 
         shap_values = np.zeros((n_explain, p, T), dtype=np.float32)
@@ -137,7 +139,7 @@ class ModelRegister(ABC):
 
             def f_scalar(X):
                 X = np.asarray(X, dtype=float)
-                cif = self.predict_cif_raw(X, t_arr) 
+                cif = self.predict_cif_raw(X, t_arr, scale) 
                 return np.asarray(cif[:, 0, cause_idx], dtype=float)
 
             explainer = shap.KernelExplainer(
@@ -182,6 +184,7 @@ class ModelRegister(ABC):
         feature_names=None,
         nsamples=100,
         seed: int = 0,
+        scale
     ):
         if not self.supports_cifshap_t:
             return None
@@ -195,6 +198,7 @@ class ModelRegister(ABC):
             cause_of_interest=cause_of_interest,
             feature_names=feature_names,
             nsamples=nsamples,
+            scale = scale
         )
     
 
@@ -208,7 +212,7 @@ class DeSurvRegister(ModelRegister):
     supports_cifshap_t = True
     perm_repeats = 5
     
-    def fit(self, x_tr, t_tr, e_tr, times_abs, causes, cfg, seed):
+    def fit(self, x_tr, t_tr, e_tr, times_abs, causes, cfg, seed, scale):
         torch.manual_seed(seed)
         np.random.seed(seed)
 
@@ -216,7 +220,10 @@ class DeSurvRegister(ModelRegister):
         t_tr = np.asarray(t_tr)
         e_tr = np.asarray(e_tr)
 
-        xs_tr, _, scaler, bin_mask = utils._scale_mixed(x_tr, x_tr)
+        if scale:
+            xs_tr, _, scaler, bin_mask = utils._scale_mixed(x_tr, x_tr)
+        else:
+            xs_tr, _, scaler, bin_mask = x_tr, None, None, None
 
         tmax = float(np.max(t_tr))
         tt_tr = (t_tr / tmax).astype(np.float32)
@@ -248,12 +255,13 @@ class DeSurvRegister(ModelRegister):
         self.last_tmax = float(tmax)
         self.last_t_chunk = int(cfg.get("t_chunk", 64))
         self.scaler = scaler
-        self.num_mask = ~bin_mask
+        self.num_mask = ~bin_mask if scaler else None
         self.last_state_dict = model.state_dict()
+
         self.last_meta = {
             "tmax": float(tmax),
-            "scaler_mean": scaler.mean_.astype(float).tolist(),
-            "scaler_scale": scaler.scale_.astype(float).tolist(),
+            "scaler_mean": scaler.mean_.astype(float).tolist() if scaler else None,
+            "scaler_scale": scaler.scale_.astype(float).tolist() if scaler else None,
             "used_cfg": dict(cfg),
             "train_n": int(len(x_tr)),
         }
@@ -261,7 +269,7 @@ class DeSurvRegister(ModelRegister):
         return self
 
 
-    def fit_predict_cif(self, x_tr, t_tr, e_tr, x_va, t_va, e_va, times_abs, causes, cfg, seed):
+    def fit_predict_cif(self, x_tr, t_tr, e_tr, x_va, t_va, e_va, times_abs, causes, cfg, seed, scale):
         x_va = np.asarray(x_va)
         t_va = np.asarray(t_va)
         e_va = np.asarray(e_va)
@@ -273,10 +281,11 @@ class DeSurvRegister(ModelRegister):
             times_abs=times_abs,
             causes=causes,
             cfg=cfg,
-            seed=seed
+            seed=seed, 
+            scale=scale
         )
 
-        cif_va = self.predict_cif_raw(x_va, times_abs)
+        cif_va = self.predict_cif_raw(x_va, times_abs, scale)
 
         #assert len(x_va) == len(t_va) == len(e_va), (
         #    f"VA mismatch inside model: x_va={len(x_va)}, t_va={len(t_va)}, e_va={len(e_va)}"
@@ -288,11 +297,13 @@ class DeSurvRegister(ModelRegister):
         return np.asarray(cif_va, dtype=np.float32)
 
 
-    def predict_cif_raw(self, x_raw, times_abs):
+    def predict_cif_raw(self, x_raw, times_abs, scale):
         x_raw = np.asarray(x_raw)
         xs = x_raw.copy()
 
-        xs[:, self.num_mask] = self.scaler.transform(xs[:, self.num_mask]).astype(np.float32)
+        if scale:
+            xs[:, self.num_mask] = self.scaler.transform(xs[:, self.num_mask]).astype(np.float32)
+
         xs = xs.astype(np.float32)
 
         times_norm = (np.asarray(times_abs, dtype=float) / self.last_tmax).astype(np.float32)
@@ -360,14 +371,19 @@ class DeepHitRegister(ModelRegister):
     supports_importance = True
     supports_cifshap_t: bool = True
     perm_repeats = 5 
-    def fit(self, x_tr, t_tr, e_tr, times_abs, causes, cfg, seed):
+    def fit(self, x_tr, t_tr, e_tr, times_abs, causes, cfg, seed, scale):
         x_tr = np.asarray(x_tr)
         t_tr = np.asarray(t_tr)
         e_tr = np.asarray(e_tr)
 
-        xs_tr, _, scaler, bin_mask = utils._scale_mixed(x_tr, x_tr)
-        self.num_mask = ~bin_mask
-        self.scaler = scaler
+        if scale:
+            xs_tr, _, scaler, bin_mask = utils._scale_mixed(x_tr, x_tr)
+            self.num_mask = ~bin_mask
+            self.scaler = scaler
+        else:
+            xs_tr, _, scaler, bin_mask = x_tr, None, None, None
+            self.num_mask = None
+            self.scaler = None
 
         causes = np.asarray(causes, dtype=int)
         K = len(causes)
@@ -477,14 +493,15 @@ class DeepHitRegister(ModelRegister):
             batch_size=bs,
             epochs=epochs,
             callbacks=None,
-            verbose=False
+            verbose=False,
         )
 
         self.last_torch_model = model
         self.last_duration_index = np.asarray(labtrans.cuts, dtype=np.float32)
+
         self.last_meta = {
-            "scaler_mean": scaler.mean_.astype(float).tolist(),
-            "scaler_scale": scaler.scale_.astype(float).tolist(),
+            "scaler_mean": scaler.mean_.astype(float).tolist() if scale else None,
+            "scaler_scale": scaler.scale_.astype(float).tolist() if scale else None,
             "used_cfg": dict(cfg),
             "train_n": int(len(x_tr)),
         }
@@ -492,7 +509,7 @@ class DeepHitRegister(ModelRegister):
         return self
 
 
-    def fit_predict_cif(self, x_tr, t_tr, e_tr, x_va, t_va, e_va, times_abs, causes, cfg, seed):
+    def fit_predict_cif(self, x_tr, t_tr, e_tr, x_va, t_va, e_va, times_abs, causes, cfg, seed, scale):
         x_va = np.asarray(x_va)
         t_va = np.asarray(t_va)
         e_va = np.asarray(e_va)
@@ -505,11 +522,14 @@ class DeepHitRegister(ModelRegister):
             causes=causes,
             cfg=cfg,
             seed=seed,
+            scale=scale
         )
-
-        xs_va = np.asarray(x_va).copy()
-        xs_va[:, self.num_mask] = self.scaler.transform(xs_va[:, self.num_mask]).astype(np.float32)
-        xs_va = xs_va.astype(np.float32)
+        if scale:
+            xs_va = np.asarray(x_va).copy()
+            xs_va[:, self.num_mask] = self.scaler.transform(xs_va[:, self.num_mask]).astype(np.float32)
+            xs_va = xs_va.astype(np.float32)
+        else:
+            xs_va = np.asarray(x_va, dtype=np.float32).copy()
 
         cuts = np.asarray(times_abs, dtype=float)
         #labtrans = LabTransDiscreteTime(cuts=cuts)
@@ -533,7 +553,7 @@ class DeepHitRegister(ModelRegister):
 
         cif = self.last_torch_model.predict_cif(xs_va)
         cif_arr = np.asarray(cif, dtype=np.float32)
-        cif_dim = np.transpose(cif_arr, (2, 1, 0))
+        cif_dim = np.transpose(cif_arr, (2, 1, 0)) 
 
         self.last_meta["last_val_loss"] = last_val_loss
 
@@ -547,12 +567,15 @@ class DeepHitRegister(ModelRegister):
         return np.asarray(cif_dim, dtype=np.float32)
 
 
-    def predict_cif_raw(self, x_raw, times_abs):
+    def predict_cif_raw(self, x_raw, times_abs, scale):
         x_raw = np.asarray(x_raw)
         xs = x_raw.copy()
 
-        xs[:, self.num_mask] = self.scaler.transform(xs[:, self.num_mask]).astype(np.float32)
-        xs = xs.astype(np.float32)
+        if scale:
+            xs[:, self.num_mask] = self.scaler.transform(xs[:, self.num_mask]).astype(np.float32)
+            xs = xs.astype(np.float32)
+        else:
+            xs = xs.astype(np.float32)
 
         cif = self.last_torch_model.predict_cif(xs)
         cif_arr = np.asarray(cif, dtype=np.float32)
