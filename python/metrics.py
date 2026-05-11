@@ -122,7 +122,7 @@ def weighted_c_index(T_train, Y_train, Prediction, T_test, Y_test, Time):
     return result
 
 
-### Pycox code for Antolinis version of C-index with single risk (not competing risks)
+### Pycox code for Antolinis version of C-index with single risk
 ### I believe they used this in DeSurv
 ### does not consider censoring adjustment as it is.
 import numba
@@ -185,7 +185,7 @@ def _sum_concordant_disc(s, t, d, s_idx, is_concordant_func):
                 count += is_concordant_func(s[idx, i], s[idx, j], t[i], t[j], d[i], d[j])
     return count
 
-def concordance_td(durations, events, surv, surv_idx, method='adj_antolini'):
+'''def concordance_td(durations, events, surv, surv_idx, method='adj_antolini'):
     """Time dependent concorance index from
     Antolini, L.; Boracchi, P.; and Biganzoli, E. 2005. A timedependent discrimination
     index for survival data. Statistics in Medicine 24:3927–3944.
@@ -228,7 +228,7 @@ def concordance_td(durations, events, surv, surv_idx, method='adj_antolini'):
         is_comparable = _is_comparable_antolini
         return (_sum_concordant_disc(surv, durations, events, surv_idx, is_concordant) /
                 _sum_comparable(durations, events, is_comparable))
-    return ValueError(f"Need 'method' to be e.g. 'antolini', got '{method}'.")
+    return ValueError(f"Need 'method' to be e.g. 'antolini', got '{method}'.")'''
 
 
 ### VERSION 1  

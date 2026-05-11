@@ -660,6 +660,8 @@ def run_all_models(
             cif_path = fold_dir_model / f"cif_cause_of_interest_{cause_of_interest}.parquet"
             if not cif_path.exists():
                 cif_path = fold_dir_model / f"cif_cause_of_interest_{cause_of_interest}_opt_ibs.parquet"
+                #if not cif_path.exists():
+                #    cif_path = fold_dir_model / f"cif.parquet"
 
             fold_dir_common =  base_orig / f"outer_{v}" if dataset_imputed_from else base / f"outer_{v}"
             test_path = fold_dir_common / "test.parquet"
@@ -797,7 +799,7 @@ def run_all_models(
             if names.shape[0] != imp_mean.shape[0]:
                 names = np.asarray([f"x{j}" for j in range(imp_mean.shape[0])], dtype=object)
 
-            top_k = 20
+            top_k = 10
             k = min(top_k, imp_mean.size)
 
             idx = np.argsort(-imp_mean)[:k]
@@ -1039,8 +1041,9 @@ def plot_shap_time(
         sub = plot_df[plot_df["feature"] == feat].sort_values("time")
         col = None if color_map is None else color_map.get(feat)
 
-        plt.plot(sub["time"], sub["mean"], label=feat, color=col)
-        plt.fill_between(sub["time"], sub["lower"], sub["upper"], alpha=0.15, color=col)
+        line = plt.plot(sub["time"], sub["mean"], label=feat, color=col)[0]
+        fill_col = line.get_color()  # ensures CI uses the actual line color
+        plt.fill_between(sub["time"], sub["lower"], sub["upper"], alpha=0.15, color=fill_col)
 
     if not absolute_values:
         plt.axhline(0, linestyle="--")

@@ -410,8 +410,8 @@ def run_fold(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root:
         torch.manual_seed(s_m)
         np.random.seed(s_m)
         
-        # refit and predict uses the best cfg and fits 
-        # and predicts on train
+        # refit and predict uses the best cfg and fits on train
+        # and predicts on test
         cif_m, meta_m = _refit_and_predict_outer(
             registered_model,
             o["x_tr"], o["t_tr"], o["e_tr"],
@@ -530,6 +530,7 @@ def run_fold(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root:
         payload = {
             "method": "permutation_delta_ibs",
             "cause_of_interest": int(cause_of_interest),
+            "imprt_all_imp": imp_arr.tolist(),
             "imprt_pooled": imp_arr.mean(axis=0).tolist(),
             "imprt_std_between_imp": (imp_arr.std(axis=0, ddof=1).tolist() if imp_arr.shape[0] > 1 else None),
             "colnames": outer_items[0].get("colnames"),
@@ -543,6 +544,17 @@ def run_fold(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root:
         shap_pooled = shap_arr.mean(axis=0)
         exp_pooled = exp_arr.mean(axis=0)
 
+        # between-imputation variability
+        shap_std_between_imp = (
+            shap_arr.std(axis=0, ddof=1)
+            if shap_arr.shape[0] > 1 else None
+        )
+
+        exp_std_between_imp = (
+            exp_arr.std(axis=0, ddof=1)
+            if exp_arr.shape[0] > 1 else None
+        )
+
         meta_cifshap = {
             "m": int(len(cifshap_items)),
             "cause_of_interest": int(cause_of_interest),
@@ -551,12 +563,16 @@ def run_fold(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root:
             "n_explained": int(shap_pooled.shape[0]),
             "n_background_max": int(cifshap_bg_size),
             "nsamples": int(cifshap_nsamples),
+            "shap_std_between_imp": (shap_std_between_imp.tolist() if shap_std_between_imp is not None else None),
+            "expected_std_between_imp": (exp_std_between_imp.tolist() if exp_std_between_imp is not None else None),
         }
 
         utils._export_cifshap_t(
             out_dir,
             shap_values=shap_pooled,
             expected_values=exp_pooled,
+            shap_values_all_imp=shap_arr,
+            expected_values_all_imp=exp_arr,
             times_abs=times_shap,
             cause_of_interest=int(cause_of_interest),
             te_id=cifshap_te_id,
@@ -571,14 +587,14 @@ def run_fold(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data_dir", type=str, default="../BenchResults/SYN_DEEPHIT")
+    ap.add_argument("--data_dir", type=str, default="../BenchResults/GRI_m_inner_3_imputed_median_mode")
     ap.add_argument("--hp_metric", type=str, default="ibs", choices=["ibs", "loss"], 
                     help="Metric used for inner-loop hyperparameter selection")
-    ap.add_argument("--train_mode",type=str,default="fixed",choices=["fixed", "earlystop"], help="Whether to use validation-based early stopping during training")
+    ap.add_argument("--train_mode", type=str,default="fixed", choices=["fixed", "earlystop"], help="Whether to use validation-based early stopping during training")
     ap.add_argument("--out_root", type=str, default="../BenchResults/")
     ap.add_argument("--outer_folds", type=int, default=None, help="override; else read from manifest.json")
-    ap.add_argument("--model", type=str, default="DeepHit")
-    ap.add_argument("--dataset", type=str, default="SYN_DEEPHIT")
+    ap.add_argument("--model", type=str, default="DeSurv")
+    ap.add_argument("--dataset", type=str, default="GRI_m_inner_3_imputed_median_mode")
     ap.add_argument("--cause_of_interest", type=int, default=1)
     ap.add_argument("--seed", type=int, default=123)
     ap.add_argument("--max_epochs", type=int, default=300) # 300 epochs used in DeSurv paper
@@ -605,17 +621,12 @@ def main():
     HP_GRID_GRI_DESURV = hyperparam_dics.HP_GRID_GRI_DESURV
     HP_GRID_GRI_DEEPHIT = hyperparam_dics.HP_GRID_GRI_DEEPHIT
 
-    datasets = {"METABRIC", "METABRIC_conformal", "METABRIC_loss_study", "HD", 
+    datasets = {"METABRIC", "METABRIC_conformal", "METABRIC_loss_study", "HD", "GRI_m_inner_3_imputed_median_mode",
                 "FRAMINGHAM", "SYN_DEEPHIT", "PBC_o3_i2_imputed_mice", "GRI_m_inner_3_imputed_mice"}
     if args.dataset in datasets and args.model == "DeepHit":
         HP_GRID = HP_GRID_DEFAULT_DEEPHIT
     elif args.dataset in datasets and args.model == "DeSurv":
         HP_GRID = HP_GRID_DEFAULT_DESURV
-#    elif "GRI" in args.dataset and args.model == "DeSurv":
-#        HP_GRID = HP_GRID_GRI_DESURV
-#    elif "GRI" in args.dataset and args.model == "DeepHit":
-        #HP_GRID = HP_GRID_GRI_DEEPHIT
-#        HP_GRID = HP_GRID_GRI_DEEPHIT
     else: 
         print("Hyperparameter grid not given.")
         raise 
