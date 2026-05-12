@@ -120,7 +120,7 @@ def _fit_inner(registered_model: ModelRegister,
     cfg["max_epochs"] = max_epochs
     cfg["patience"] = patience
     # we add it to the cfg to make it easier...
-    cfg["use_val_loss_training"] = (train_mode == "earlystop")
+    cfg["use_earlystop_val"] = (train_mode == "earlystop")
 
     cif_va = registered_model.fit_predict_cif(
         x_tr, t_tr, e_tr,
@@ -139,8 +139,7 @@ def _fit_inner(registered_model: ModelRegister,
 
     elif hp_metric == "loss":
         raise RuntimeError(
-            f"Errors during implementation, only fixed for now"
-            )
+            f"Errors during implementation, only fixed for now")
 
     else:
         raise ValueError(f"Unknown hp_metric: {hp_metric}")
@@ -155,11 +154,16 @@ def _refit_and_predict_outer(
     cfg = dict(best_cfg)
     cfg["max_epochs"] = max_epochs
     cfg["patience"] = patience
+    # no earlystopping in the outer 
+    cfg["use_earlystop_val"] = False
 
     registered_model.fit(
         x_tr=x_tr,
         t_tr=t_tr,
         e_tr=e_tr,
+        x_va = None, 
+        t_va = None, 
+        e_va = None,
         times_abs=times_abs,
         causes=causes,
         cfg=cfg,
@@ -587,14 +591,14 @@ def run_fold(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data_dir", type=str, default="../BenchResults/GRI_m_inner_3_imputed_median_mode")
+    ap.add_argument("--data_dir", type=str, default="../BenchResults/METABRIC_loss_study")
     ap.add_argument("--hp_metric", type=str, default="ibs", choices=["ibs", "loss"], 
                     help="Metric used for inner-loop hyperparameter selection")
-    ap.add_argument("--train_mode", type=str,default="fixed", choices=["fixed", "earlystop"], help="Whether to use validation-based early stopping during training")
+    ap.add_argument("--train_mode", type=str,default="earlystop", choices=["fixed", "earlystop"], help="Whether to use validation-based early stopping during training")
     ap.add_argument("--out_root", type=str, default="../BenchResults/")
     ap.add_argument("--outer_folds", type=int, default=None, help="override; else read from manifest.json")
     ap.add_argument("--model", type=str, default="DeSurv")
-    ap.add_argument("--dataset", type=str, default="GRI_m_inner_3_imputed_median_mode")
+    ap.add_argument("--dataset", type=str, default="METABRIC_loss_study")
     ap.add_argument("--cause_of_interest", type=int, default=1)
     ap.add_argument("--seed", type=int, default=123)
     ap.add_argument("--max_epochs", type=int, default=300) # 300 epochs used in DeSurv paper

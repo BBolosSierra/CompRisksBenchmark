@@ -329,16 +329,55 @@ plot_dca_gg <- function(nb, predictors,
   stopifnot(requireNamespace("scales", quietly = TRUE))
   
   predictors <- as.character(predictors)
-  extract_model <- function(s) {
-    m <- regmatches(s, regexpr("(csCPH|DeepHit|DeSurv|FGRP|FGR|RSF)", s))
-    ifelse(nzchar(m), m, s)
+  model_cols <- unlist(model_cols)
+
+  extract_base <- function(s) {
+    regmatches(s, regexpr("(csCPH|DeepHit|DeSurv|FGRP|FGR|RSF)", s))
   }
   
-  label_map <- stats::setNames(extract_model(predictors), predictors)  # names = raw cols, values = short labels
+  extract_model <- function(s) {
+    hit <- regmatches(
+      s,
+      regexec("(csCPH|DeepHit|DeSurv|FGRP|FGR|RSF)(?:_([^_]+))?", s)
+    )[[1]]
+    
+    base <- hit[2]
+    suf  <- hit[3]
+    
+    cap1 <- function(x) paste0(toupper(substr(x, 1, 1)), substr(x, 2, nchar(x)))
+    
+    if (!is.na(suf) && nzchar(suf)) {
+      paste(base, cap1(suf)) 
+    } else {
+      base
+    }
+  }
+  
+  #label_map <- stats::setNames(extract_model(predictors), predictors)  # names = raw cols, values = short labels
+  #pred_labels <- unname(label_map[predictors])
+  
+  #model_cols <- unlist(model_cols)
+  #col_map <- c("Treat none" = "black", "Treat all" = "grey40", model_cols[pred_labels])
+  label_map   <- stats::setNames(vapply(predictors, extract_model, character(1)), predictors)
   pred_labels <- unname(label_map[predictors])
   
-  model_cols <- unlist(model_cols)
-  col_map <- c("Treat none" = "black", "Treat all" = "grey40", model_cols[pred_labels])
+  pred_base   <- vapply(predictors, extract_base, character(1))
+  col_map <- c(
+    "Treat none" = "black",
+    "Treat all"  = "grey40",
+    stats::setNames(model_cols[pred_base], pred_labels) 
+  )
+  variant_ltys <- c("dotdash","dotted", "dashed", "longdash")
+  
+  k <- ave(seq_along(pred_labels), pred_base, FUN = seq_along)  # index within each base model
+  lt_pred <- ifelse(
+    k == 1,
+    "solid",
+    variant_ltys[(k - 2) %% length(variant_ltys) + 1]
+  )
+  names(lt_pred) <- pred_labels
+  
+  lt_map <- c("Treat none" = "solid", "Treat all" = "solid", lt_pred)
   
   df <- nb |>
     dplyr::select(threshold, dplyr::all_of(c("all", "none", predictors))) |>
@@ -348,15 +387,18 @@ plot_dca_gg <- function(nb, predictors,
         model_raw == "none" ~ "Treat none",
         model_raw == "all"  ~ "Treat all",
         TRUE ~ dplyr::recode(model_raw, !!!label_map)
+        #TRUE ~ model_raw  
       ),
       model = factor(model, levels = c("Treat none", "Treat all", pred_labels))
+      #model = factor(model, levels = c("Treat none", "Treat all", predictors))
     )
-  
-  p <- ggplot2::ggplot(df, ggplot2::aes(threshold, y, color = model)) +
+ 
+  p <- ggplot2::ggplot(df, ggplot2::aes(threshold, y, color = model, linetype = model)) +
     ggplot2::geom_hline(yintercept = 0, color = "grey70", linewidth = 0.6) +
     ggplot2::geom_line(linewidth = 0.9, na.rm = TRUE) +
     ggplot2::scale_x_continuous(labels = scales::percent_format(accuracy = 1)) +
     ggplot2::scale_color_manual(values = col_map) +
+    ggplot2::scale_linetype_manual(values = lt_map) +
     ggplot2::theme_bw(base_size = 11) +
     ggplot2::theme(
       legend.position = "right",

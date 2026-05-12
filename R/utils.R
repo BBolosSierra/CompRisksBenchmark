@@ -322,7 +322,7 @@ split_detect_NA <- function(train, test, cols) {
 build_imputation_cache <- function(out_dir = "../BenchResults",
                                    impute_method = c("mice", "median_mode"),
                                    seed = 123,
-                                   m = 1,
+                                   m = 3,
                                    maxit = 20,
                                    drop_cols_after_impute = NULL,
                                    overwrite = FALSE,
@@ -601,14 +601,21 @@ remake_X <- function(train_df, new_df, feature_cols) {
   tr <- train_df[, feature_cols, drop = FALSE]
   nw <- new_df[,  feature_cols, drop = FALSE]
   
-  fcols <- names(tr)[vapply(tr, is.factor, logical(1))]
-  for (cn in fcols) nw[[cn]] <- factor(nw[[cn]], levels = levels(tr[[cn]]))
+  #fcols <- names(tr)[vapply(tr, is.factor, logical(1))]
   
+  # for consistency with python
+  fcols <- names(tr)[vapply(tr, function(x) is.factor(x) || is.character(x), logical(1))]
+  for (cn in fcols) {
+    levs <- sort(unique(as.character(tr[[cn]])))
+    
+    tr[[cn]] <- factor(as.character(tr[[cn]]), levels = levs)
+    nw[[cn]] <- factor(as.character(nw[[cn]]), levels = levs)
+  }
   # numeric design matrices and droppping the intercept
   tt <- stats::terms(~ ., data = tr)
   mf_tr <- stats::model.frame(tt, data = tr, na.action = stats::na.pass)
   X_tr <- stats::model.matrix(tt, data = mf_tr)[, -1, drop = FALSE]
-
+  
   tt <- stats::terms(~ ., data = nw)
   mf_nw <- stats::model.frame(tt, data = nw, na.action = stats::na.pass)
   X_nw <- stats::model.matrix(tt, data = mf_nw)[, -1, drop = FALSE]
@@ -631,12 +638,18 @@ remake_X <- function(train_df, new_df, feature_cols) {
   # singularity problem
   #keep_var <- apply(X_tr, 2, function(z) stats::sd(z) > 0, na.rm = TRUE)
   keep_var <- apply(X_tr, 2, function(z) stats::sd(z, na.rm = TRUE) > 0)
+  keep_var[is.na(keep_var)] <- FALSE
+  
+  X_tr <- X_tr[, keep_var, drop = FALSE]
+  X_nw <- X_nw[, keep_var, drop = FALSE]
+  
   # if is na bc we are running RSF that handle missing values
   #keep_var[is.na(keep_var)] <- FALSE
-  if (any(!keep_var)) {
-    X_tr <- X_tr[, keep_var, drop = FALSE]
-    X_nw <- X_nw[, keep_var, drop = FALSE]
-  }
+  #if (any(!keep_var)) {
+  #  X_tr <- X_tr[, keep_var, drop = FALSE]
+  #  X_nw <- X_nw[, keep_var, drop = FALSE]
+  #}
+  
   #browser()
   # enforce full column rank (kills remaining singularities)
   if (ncol(X_tr) > 0 && !anyNA(X_tr)) {
@@ -1019,10 +1032,11 @@ aggregate_out_of_sample <- function(df, metrics) {
                    FUN = function(x) c(mean = mean(x, na.rm=TRUE),
                                        median = median(x, na.rm=TRUE),
                                        sd = stats::sd(x, na.rm=TRUE), 
-                                       n = sum(x), 
+                                       n = sum(!is.na(x)), 
                                        lwr = quantile(x, 0.025, na.rm=TRUE, names = FALSE),
                                        upr = quantile(x, 0.975, na.rm=TRUE, names = FALSE)))
   }
+  
   out <- lapply(metrics, function(m) data.frame(agg_one(m)))
   names(out) <- metrics
   
@@ -1035,17 +1049,132 @@ aggregate_out_of_sample <- function(df, metrics) {
 }
 
 
-plot_out_of_sample <- function(agg, metrics = c("bs", "ibs", "auc", "cidx_pec", "cidx_survM",
-                                                "ICI", "E50", "E90", "Emax", "RSB"), 
-                               cause = NULL, plot_tau = TRUE) {
+# plot_out_of_sample <- function(agg, metrics = c("bs", "ibs", "auc", "cidx_pec", "cidx_survM",
+#                                                 "ICI", "E50", "E90", "Emax", "RSB"), 
+#                                cause = NULL, plot_tau = TRUE) {
+#   
+#   for (metric in metrics) {
+#     
+#     if (metric %in% c("auc", "cidx_pec", "cidx_survM", "ICI", "E50", "E90", "Emax", "RSB")) ylimit <- c(0, 1)
+#     if (metric %in% c("bs", "ibs")) ylimit <- c(0, 0.25)
+#     
+#     df <- agg[[metric]]
+#     # if cause no given then the cause 1 
+#     if (!is.null(cause)) df <- df[df$cause == cause, , drop = FALSE]
+#     
+#     tau <- NULL
+#     tau_min <- NULL
+#     tau_max <- NULL 
+#     tau_med <- NULL 
+#     tau_mu <- NULL
+#     
+#     if (metric == "cidx_survM") {
+#       if (!is.null(agg$survM_eval)) {
+#         tau_df <- agg$survM_eval
+#         # these are the taus in survMetrics
+#         # tau is by design selected as the max survival times
+#         # which varies a little by each fold (but the same per model)
+#         # so we can get the median of taus and mean...
+#         tau_min <- min(tau_df$x[, "lwr"], na.rm = TRUE)
+#         tau_max <- max(tau_df$x[, "upr"], na.rm = TRUE)
+#         tau_med <- unique(tau_df$x[, "median"], na.rm = TRUE)
+#         tau_mu  <- unique(tau_df$x[, "mean"], na.rm = TRUE)}
+#       
+#     } else if (metric %in% c("bs","auc","cidx_pec", "ICI", "E50", "E90", "Emax", "RSB")) {
+#       tau <- df$time
+#       #browser()
+#       if ((length(unique(tau)) == 1) & metric == "cidx_pec") {
+#         
+#         df$model <- factor(df$model, levels = unique(df$model))
+#         
+#         p <- ggplot(df, aes(x = model, y = x[, "median"], color = model)) +
+#           geom_point(size = 3) +
+#           geom_errorbar(aes(ymin = x[, "lwr"], ymax = x[, "upr"]), 
+#                         width = 0.15, linewidth = 1) +
+#           ylim(ylimit) +
+#           labs(x = "Model", y = toupper(metric), color = "Model") +
+#           theme_minimal(base_size = 12) +
+#           theme(legend.position = "top")
+#         
+#         print(p)
+#         next
+#         
+#       }
+#     } 
+#     
+#     p <- ggplot(df, aes(x = time, y = x[, "median"], group = model)) +
+#       geom_ribbon(aes(ymin = x[, "lwr"], ymax = x[, "upr"], fill = model),
+#                   alpha = 0.15, color = NA) +
+#       geom_line(aes(color = model), size = 0.9) +
+#       ylim(ylimit) +
+#       labs(x = "Time", y = toupper(metric),
+#            color = "Model", fill = "Model") +
+#       { if (is.null(cause)) facet_wrap(~ cause, scales = "free_y") else NULL } +
+#       theme_minimal(base_size = 12) +
+#       theme(legend.position = "top")
+#     
+#     ## tau adding
+#     if (plot_tau && metric == "cidx_survM" && !is.null(tau_min) && !is.null(tau_max)) {
+#       p <- p + 
+#         geom_rect(aes(xmin = tau_min, xmax = tau_max,
+#                       ymin = -Inf, ymax = Inf),
+#                   inherit.aes = FALSE,
+#                   fill = "grey90", alpha = 0.05)
+#     }
+#     if (plot_tau && metric == "cidx_survM" && !is.null(tau_med) && !is.null(tau_mu)) {
+#       p <- p +
+#                    color = "grey7")
+#       p <- p +
+#         geom_vline(aes(xintercept = tau_mu, linetype = "Mean τ"), 
+#                    color = "grey7")
+#       p <- p +
+#         labs(linetype = NULL) 
+#     }
+#     
+#     if (plot_tau && metric %in% c("bs","auc","cidx_pec", "ICI", "E50", "E90", "Emax", "RSB") && !is.null(tau)) {
+#       p <- p +
+#         geom_vline(xintercept = tau, linetype = "dashed", color = "grey70")
+#     }
+#     
+#     print(p)
+#   }
+# }
+#   
 
+plot_out_of_sample <- function(
+    agg,
+    metrics = c("bs", "ibs", "auc", "cidx_pec", "cidx_survM",
+                "ICI", "E50", "E90", "Emax", "RSB"), 
+    cause = NULL,
+    plot_tau = TRUE,
+    ylimits = NULL
+) {
+  
+  default_ylimits <- list(
+    bs = c(0, 0.25),
+    ibs = c(0, 0.25),
+    auc = c(0, 1),
+    cidx_pec = c(0, 1),
+    cidx_survM = c(0, 1),
+    ICI = c(0, 1),
+    E50 = c(0, 1),
+    E90 = c(0, 1),
+    Emax = c(0, 1),
+    RSB = c(0, 1)
+  )
+  
+  if (is.null(ylimits)) {
+    ylimits <- default_ylimits
+  } else {
+    ylimits <- modifyList(default_ylimits, ylimits)
+  }
+  
+  
   for (metric in metrics) {
     
-    if (metric %in% c("auc", "cidx_pec", "cidx_survM", "ICI", "E50", "E90", "Emax", "RSB")) ylimit <- c(0, 1)
-    if (metric %in% c("bs", "ibs")) ylimit <- c(0, 0.25)
+    ylimit <- ylimits[[metric]]
     
     df <- agg[[metric]]
-    # if cause no given then the cause 1 
     if (!is.null(cause)) df <- df[df$cause == cause, , drop = FALSE]
     
     tau <- NULL
@@ -1057,18 +1186,15 @@ plot_out_of_sample <- function(agg, metrics = c("bs", "ibs", "auc", "cidx_pec", 
     if (metric == "cidx_survM") {
       if (!is.null(agg$survM_eval)) {
         tau_df <- agg$survM_eval
-        # these are the taus in survMetrics
-        # tau is by design selected as the max survival times
-        # which varies a little by each fold (but the same per model)
-        # so we can get the median of taus and mean...
         tau_min <- min(tau_df$x[, "lwr"], na.rm = TRUE)
         tau_max <- max(tau_df$x[, "upr"], na.rm = TRUE)
         tau_med <- unique(tau_df$x[, "median"], na.rm = TRUE)
-        tau_mu  <- unique(tau_df$x[, "mean"], na.rm = TRUE)}
-        
+        tau_mu  <- unique(tau_df$x[, "mean"], na.rm = TRUE)
+      }
+      
     } else if (metric %in% c("bs","auc","cidx_pec", "ICI", "E50", "E90", "Emax", "RSB")) {
       tau <- df$time
-      #browser()
+      
       if ((length(unique(tau)) == 1) & metric == "cidx_pec") {
         
         df$model <- factor(df$model, levels = unique(df$model))
@@ -1084,10 +1210,9 @@ plot_out_of_sample <- function(agg, metrics = c("bs", "ibs", "auc", "cidx_pec", 
         
         print(p)
         next
-
       }
     } 
-
+    
     p <- ggplot(df, aes(x = time, y = x[, "median"], group = model)) +
       geom_ribbon(aes(ymin = x[, "lwr"], ymax = x[, "upr"], fill = model),
                   alpha = 0.15, color = NA) +
@@ -1099,7 +1224,6 @@ plot_out_of_sample <- function(agg, metrics = c("bs", "ibs", "auc", "cidx_pec", 
       theme_minimal(base_size = 12) +
       theme(legend.position = "top")
     
-    ## tau adding
     if (plot_tau && metric == "cidx_survM" && !is.null(tau_min) && !is.null(tau_max)) {
       p <- p + 
         geom_rect(aes(xmin = tau_min, xmax = tau_max,
@@ -1107,14 +1231,13 @@ plot_out_of_sample <- function(agg, metrics = c("bs", "ibs", "auc", "cidx_pec", 
                   inherit.aes = FALSE,
                   fill = "grey90", alpha = 0.05)
     }
+    
     if (plot_tau && metric == "cidx_survM" && !is.null(tau_med) && !is.null(tau_mu)) {
       p <- p +
         geom_vline(aes(xintercept = tau_med, linetype = "Median τ"), 
-                   color = "grey7")
-      p <- p +
+                   color = "grey7") +
         geom_vline(aes(xintercept = tau_mu, linetype = "Mean τ"), 
-                   color = "grey7")
-      p <- p +
+                   color = "grey7") +
         labs(linetype = NULL) 
     }
     
@@ -1126,7 +1249,186 @@ plot_out_of_sample <- function(agg, metrics = c("bs", "ibs", "auc", "cidx_pec", 
     print(p)
   }
 }
-  
+
+# plot_out_of_sample <- function(
+#     agg,
+#     metrics = c("bs", "ibs", "auc", "cidx_pec", "cidx_survM",
+#                 "ICI", "E50", "E90", "Emax", "RSB"), 
+#     cause = NULL,
+#     plot_tau = TRUE,
+#     ylimits = NULL
+# ) {
+#   
+#   default_ylimits <- list(
+#     bs = c(0, 0.25),
+#     ibs = c(0, 0.25),
+#     auc = c(0, 1),
+#     cidx_pec = c(0, 1),
+#     cidx_survM = c(0, 1),
+#     ICI = c(0, 1),
+#     E50 = c(0, 1),
+#     E90 = c(0, 1),
+#     Emax = c(0, 1),
+#     RSB = c(0, 1)
+#   )
+#   
+#   if (is.null(ylimits)) {
+#     ylimits <- default_ylimits
+#   } else {
+#     ylimits <- modifyList(default_ylimits, ylimits)
+#   }
+#   
+#   model_colors <- c(
+#     DeepHit = "#B79F00",
+#     DeSurv  = "#00BA38"
+#   )
+#   
+#   for (metric in metrics) {
+#     
+#     ylimit <- ylimits[[metric]]
+#     
+#     df <- agg[[metric]]
+#     
+#     if (is.null(df)) {
+#       warning("Metric not found in agg: ", metric)
+#       next
+#     }
+#     
+#     df <- as.data.frame(df)
+#     
+#     if (!all(c("model", "time", "x") %in% names(df))) {
+#       warning("Skipping metric because required columns are missing: ", metric)
+#       next
+#     }
+#     
+#     if (!is.null(cause)) {
+#       df <- df[df$cause == cause, , drop = FALSE]
+#     }
+#     
+#     df$base_model <- sub("_(fixed|earlystop)$", "", df$model)
+#     df$train_mode <- ifelse(grepl("earlystop$", df$model), "earlystop", "fixed")
+#     
+#     tau <- NULL
+#     tau_min <- NULL
+#     tau_max <- NULL 
+#     tau_med <- NULL 
+#     tau_mu <- NULL
+#     
+#     if (metric == "cidx_survM") {
+#       if (!is.null(agg$survM_eval)) {
+#         tau_df <- agg$survM_eval
+#         tau_min <- min(tau_df$x[, "lwr"], na.rm = TRUE)
+#         tau_max <- max(tau_df$x[, "upr"], na.rm = TRUE)
+#         tau_med <- unique(tau_df$x[, "median"])
+#         tau_mu  <- unique(tau_df$x[, "mean"])
+#       }
+#       
+#     } else if (metric %in% c("bs", "auc", "cidx_pec", "ICI", "E50", "E90", "Emax", "RSB")) {
+#       tau <- df$time
+#       
+#       if ((length(unique(tau)) == 1) && metric == "cidx_pec") {
+#         
+#         df$model <- factor(df$model, levels = unique(df$model))
+#         
+#         p <- ggplot(
+#           df,
+#           aes(
+#             x = model,
+#             y = x[, "median"],
+#             color = base_model,
+#             linetype = train_mode
+#           )
+#         ) +
+#           geom_point(size = 3) +
+#           geom_errorbar(
+#             aes(ymin = x[, "lwr"], ymax = x[, "upr"]),
+#             width = 0.15,
+#             linewidth = 1
+#           ) +
+#           scale_color_manual(values = model_colors) +
+#           scale_linetype_manual(values = c(fixed = "solid", earlystop = "dashed")) +
+#           ylim(ylimit) +
+#           labs(
+#             x = "Model",
+#             y = toupper(metric),
+#             color = "Model",
+#             linetype = "Training"
+#           ) +
+#           theme_minimal(base_size = 12) +
+#           theme(legend.position = "top")
+#         
+#         print(p)
+#         next
+#       }
+#     }
+#     
+#     p <- ggplot(
+#       df,
+#       aes(
+#         x = time,
+#         y = x[, "median"],
+#         group = model
+#       )
+#     ) +
+#       geom_ribbon(
+#         aes(
+#           ymin = x[, "lwr"],
+#           ymax = x[, "upr"],
+#           fill = base_model
+#         ),
+#         alpha = 0.15,
+#         color = NA
+#       ) +
+#       geom_line(
+#         aes(
+#           color = base_model,
+#           linetype = train_mode
+#         ),
+#         linewidth = 0.9
+#       ) +
+#       scale_color_manual(values = model_colors) +
+#       scale_fill_manual(values = model_colors) +
+#       scale_linetype_manual(values = c(fixed = "solid", earlystop = "dashed")) +
+#       ylim(ylimit) +
+#       labs(
+#         x = "Time",
+#         y = toupper(metric),
+#         color = "Model",
+#         fill = "Model",
+#         linetype = "Training"
+#       ) +
+#       { if (is.null(cause)) facet_wrap(~ cause, scales = "free_y") else NULL } +
+#       theme_minimal(base_size = 12) +
+#       theme(legend.position = "top")
+#     
+#     if (plot_tau && metric == "cidx_survM" && !is.null(tau_min) && !is.null(tau_max)) {
+#       p <- p + 
+#         geom_rect(
+#           aes(xmin = tau_min, xmax = tau_max, ymin = -Inf, ymax = Inf),
+#           inherit.aes = FALSE,
+#           fill = "grey90",
+#           alpha = 0.05
+#         )
+#     }
+#     
+#     if (plot_tau && metric == "cidx_survM" && !is.null(tau_med) && !is.null(tau_mu)) {
+#       p <- p +
+#         geom_vline(aes(xintercept = tau_med, linetype = "Median τ"), color = "grey7") +
+#         geom_vline(aes(xintercept = tau_mu, linetype = "Mean τ"), color = "grey7") +
+#         labs(linetype = NULL)
+#     }
+#     
+#     if (plot_tau &&
+#         metric %in% c("bs", "auc", "cidx_pec", "ICI", "E50", "E90", "Emax", "RSB") &&
+#         !is.null(tau)) {
+#       p <- p +
+#         geom_vline(xintercept = tau, linetype = "dashed", color = "grey70")
+#     }
+#     
+#     print(p)
+#   }
+# }
+
 summarize_outer_results <- function(results) {
   cfg_rows <- list()
   ibs_rows <- list()
@@ -1270,6 +1572,7 @@ compute_rmlt_from_cif <- function(out,
 # modified from: https://github.com/KarlaMonterrubioG/CompRisksVignettes/blob/035f3b38fc413676739c591c477173eb8447808e/Source/Predictions.Rmd#L113
 plot_models_corr <- function(data_root,
                              dataset,
+                             dataset_prior_imputation = NULL,
                              python_models = c("DeSurv", "DeepHit"),
                              r_models = c("FGR", "RSF", "FGRP", "csCPH"),
                              outer_folds,
@@ -1286,10 +1589,15 @@ plot_models_corr <- function(data_root,
   if (!requireNamespace("GGally", quietly = TRUE)) stop("Install 'GGally'.", call. = FALSE)
   if (!requireNamespace("ggplot2", quietly = TRUE)) stop("Install 'ggplot2'.", call. = FALSE)
   
+  is_imputed <- grepl("imputed", dataset, fixed = TRUE)
+  if (is_imputed && is.null(dataset_prior_imputation)) {
+    stop("dataset_prior_imputation must be a non-empty string.", call. = FALSE)
+  }
+  
   if (!is.null(optimise_target) &&
       optimise_target %in% c("BS", "bs", "brier") &&
       !is.null(optimise_t)) {
-    optimised_on <- paste0("_opt_bs_", optimise_t)
+        optimised_on <- paste0("_opt_bs_", optimise_t)
   } else {
     optimised_on <- ""
   }
@@ -1306,10 +1614,19 @@ plot_models_corr <- function(data_root,
     for (v in seq_len(outer_folds)) {
       cif_path <- file.path(
         fold_dir, sprintf("outer_%d", v),
-        sprintf("cif_cause_of_interest_%d%s.parquet", cause_of_interest, optimised_on)
+        #sprintf("cif_cause_of_interest_%d%s.parquet", cause_of_interest, optimised_on)
+        sprintf("cif_cause_of_interest_%d.parquet", cause_of_interest)
       )
       
-      test_path <- file.path(data_root, dataset, sprintf("outer_%d", v), "test.parquet")
+      #test_path <- file.path(data_root, dataset, sprintf("outer_%d", v), "test.parquet")
+      
+      if (!is.null(dataset_prior_imputation)){
+        test_path <- file.path(data_root, dataset_prior_imputation, 
+                               sprintf("outer_%d", v), "test.parquet")
+      } else {
+        test_path <- file.path(data_root, dataset, 
+                               sprintf("outer_%d", v), "test.parquet")
+      }
       
       df_cif  <- arrow::read_parquet(cif_path)
       df_test <- arrow::read_parquet(test_path)
@@ -1416,8 +1733,8 @@ get_results <- function(data_root,
                         dataset_prior_imputation = NULL,
                         python_models = NULL, 
                         r_models = NULL, 
-                        optimise_target = NULL,
-                        optimise_t = NULL,
+                        #optimise_target = NULL,
+                        #optimise_t = NULL,
                         outer_folds, 
                         horizon,
                         seed,
@@ -1441,13 +1758,13 @@ get_results <- function(data_root,
   }
   
   models <- c(python_models, r_models)
-  if (optimise_target %in% c("BS", "bs", "brier") && !is.null(optimise_t)) {
-    optimised_on <- paste0("_opt_bs_", optimise_t)
-  } else if (optimise_target %in% c("ibs", "IBS") || is.null(optimise_target)){
-    optimised_on <- ""
-  } else {
-    optimised_on <- ""
-  }
+  #if (optimise_target %in% c("BS", "bs", "brier") && !is.null(optimise_t)) {
+  #  optimised_on <- paste0("_opt_bs_", optimise_t)
+  #} else if (optimise_target %in% c("ibs", "IBS") || is.null(optimise_target)){
+  #  optimised_on <- "_opt_ibs"
+  #} else {
+  #  optimised_on <- ""
+  #}
   
   for (model in models) {
     fold_dir <- file.path(data_root, dataset, model)
@@ -1457,8 +1774,10 @@ get_results <- function(data_root,
     
     for (v in seq_len(outer_folds)) {
       cif_path <- file.path(fold_dir, sprintf("outer_%d", v),
-                            sprintf("cif_cause_of_interest_%d%s.parquet", 
-                                    cause_of_interest, optimised_on))
+                            #sprintf("cif_cause_of_interest_%d%s.parquet", 
+                            #        cause_of_interest, optimised_on))
+                            sprintf("cif_cause_of_interest_%d.parquet", 
+                                    cause_of_interest))
       if (!is.null(dataset_prior_imputation)){
         test_path <- file.path(data_root, dataset_prior_imputation, 
                                sprintf("outer_%d", v), "test.parquet")
@@ -1653,7 +1972,7 @@ read_importance_one_fold <- function(base_dir, v, cause, pool_fun1 = mean) {
   rds_fp  <- file.path(base_dir, sprintf("outer_%d", v),
                        sprintf("best_importance_cause_%d.rds", cause))
   json_fp <- file.path(base_dir, sprintf("outer_%d", v), "importance.json")
-  
+
   if (file.exists(rds_fp)) {
     obj <- readRDS(rds_fp)
     df  <- dplyr::bind_rows(obj)
@@ -1690,6 +2009,77 @@ read_importance_one_fold <- function(base_dir, v, cause, pool_fun1 = mean) {
   }
 }
 
+# we are using the absolute shap precomputed. 
+read_shap_one_fold <- function(base_dir, v, cause, pool_fun1 = mean) {
+  rds_fp  <- file.path(base_dir, sprintf("outer_%d", v),
+                       sprintf("best_shap_cause_%d.rds", cause))
+  json_fp <- file.path(base_dir, sprintf("outer_%d", v), "cifshap_t_summary.json")
+  
+  if (file.exists(rds_fp)) {
+    obj <- readRDS(rds_fp)[[1]]
+    #browser()
+    df <- data.frame(cause = obj$cause_of_interest, 
+                     col   = obj$feature_names, 
+                     imp_fold = obj$integrated_importance, 
+                     fold = v,
+                     stringsAsFactors = FALSE)
+    
+  } else if (file.exists(json_fp)) {
+    d <- jsonlite::fromJSON(json_fp)
+
+    df <- data.frame(
+      cause = as.integer(d$cause_of_interest),
+      col = as.character(d$feature_names),
+      imp_fold = as.numeric(d$integrated_importance),
+      fold = v,
+      stringsAsFactors = FALSE
+    )
+    
+  } else {
+    stop("Missing shap file in: ", file.path(base_dir, sprintf("outer_%d", v)))
+  }
+}
+
+normalize_feature_names <- function(x) {
+  x <- as.character(x)
+  
+  # 1) Standardize base prefixes first
+  x <- sub("^T_stage", "T_Stage", x)
+  x <- sub("^N_stage", "N_Stage", x)
+  
+  # 2) Only add "_" before trailing numeric dummy levels
+  #    for variables that are actually factor-expanded
+  factor_prefixes_num <- c(
+    "Margin_Invasion",
+    "Tumour_Budding",
+    "Twist_Cytoplasmic",
+    "Tumour_Location",
+    "SOX9_Nuclear",
+    "ZEB1_Nuclear",
+    "NRAS",
+    "N_Stage",
+    "T_Stage"
+  )
+  
+  for (pref in factor_prefixes_num) {
+    x <- sub(
+      paste0("^", pref, "([0-9]+)$"),
+      paste0(pref, "_\\1"),
+      x
+    )
+  }
+  
+  # 3) Only fix Roman numeral stage levels for T stage
+  x <- sub("^T_StageI$",   "T_Stage_I",   x)
+  x <- sub("^T_StageII$",  "T_Stage_II",  x)
+  x <- sub("^T_StageIII$", "T_Stage_III", x)
+  x <- sub("^T_StageIV$",  "T_Stage_IV",  x)
+  
+  # 4) Collapse accidental repeated underscores
+  x <- gsub("_+", "_", x)
+  
+  x
+}
 rank_plot_top_vars <- function(out_root,
                                dataset,
                                models,
@@ -1697,19 +2087,36 @@ rank_plot_top_vars <- function(out_root,
                                cause = 1,
                                top_per_model = 10,
                                pool_folds = c("mean", "median"),
+                               source = c("permutation", "shap"),
+                               feature_order = NULL,
+                               model_order = NULL,
                                save_path = NULL) {
   
   pool_folds <- match.arg(pool_folds)
+  source     <- match.arg(source)
   pool_fun2  <- if (pool_folds == "mean") mean else median
   
   per_model <- lapply(models, function(model) {
     base_dir <- file.path(out_root, dataset, model)
     
-    fold_vals <- lapply(seq_len(outer_folds), function(v) {
-      read_importance_one_fold(base_dir, v, cause = cause, pool_fun1 = mean)
-    }) %>% dplyr::bind_rows()
+    if (source == "permutation") {
+      fold_vals <- lapply(seq_len(outer_folds), function(v) {
+        read_importance_one_fold(base_dir, v, cause = cause, pool_fun1 = mean)
+      }) %>% dplyr::bind_rows()
+    } else if (source == "shap") {
+      fold_vals <- lapply(seq_len(outer_folds), function(v) {
+        read_shap_one_fold(base_dir, v, cause = cause, pool_fun1 = mean)
+      }) %>% dplyr::bind_rows()
+    } else {
+      stop("Invalid source", call. = FALSE)
+    }
     
+    #fold_vals <- fold_vals %>%
+    #  tidyr::complete(col, fold = seq_len(outer_folds), fill = list(imp_fold = 0))
     fold_vals <- fold_vals %>%
+      dplyr::mutate(col = normalize_feature_names(col)) %>%
+      dplyr::group_by(col, fold) %>%
+      dplyr::summarise(imp_fold = mean(imp_fold, na.rm = TRUE), .groups = "drop") %>%
       tidyr::complete(col, fold = seq_len(outer_folds), fill = list(imp_fold = 0))
     
     summ <- fold_vals %>%
@@ -1726,12 +2133,21 @@ rank_plot_top_vars <- function(out_root,
     summ
   })
   
+  tag <- if (source == "permutation") {
+    "Permutation Importance"
+  } else if (source == "shap") {
+    "|SHAP|"
+  } else {
+    source
+  }
+  
   imp_all <- dplyr::bind_rows(per_model)
   
   top_vars <- imp_all %>%
     dplyr::group_by(model) %>%
-    dplyr::arrange(rank) %>%
+    dplyr::arrange(rank, .by_group = TRUE) %>%
     dplyr::slice_head(n = top_per_model) %>%
+    dplyr::ungroup() %>%
     dplyr::pull(col) %>%
     unique()
   
@@ -1739,8 +2155,29 @@ rank_plot_top_vars <- function(out_root,
     dplyr::filter(col %in% top_vars) %>%
     dplyr::group_by(col) %>%
     dplyr::mutate(avg_rank = mean(rank, na.rm = TRUE)) %>%
-    dplyr::ungroup() %>%
-    dplyr::mutate(col = reorder(col, -avg_rank))
+    dplyr::ungroup()
+  
+  if (is.null(feature_order)) {
+    feature_order <- imp_all %>%
+      dplyr::filter(col %in% top_vars) %>%
+      dplyr::group_by(col) %>%
+      dplyr::summarise(avg_imp = mean(imp, na.rm = TRUE), .groups = "drop") %>%
+      dplyr::arrange(dplyr::desc(avg_imp)) %>%
+      dplyr::pull(col)
+  } else {
+    feature_order <- unique(feature_order)
+    feature_order <- feature_order[feature_order %in% rank_tbl$col]
+  }
+  
+  rank_tbl$col <- factor(rank_tbl$col, levels = rev(feature_order))
+  
+  if (is.null(model_order)) {
+    model_order <- unique(models)
+  } else {
+    model_order <- unique(model_order)
+  }
+  model_order <- model_order[model_order %in% unique(rank_tbl$model)]
+  rank_tbl$model <- factor(rank_tbl$model, levels = model_order)
   
   p <- ggplot(rank_tbl, aes(x = model, y = col, fill = rank)) +
     geom_tile(color = "white", linewidth = 0.3) +
@@ -1751,19 +2188,25 @@ rank_plot_top_vars <- function(out_root,
     labs(
       x = NULL, y = NULL,
       fill = "Rank\n(1=best)",
-      title = paste0("Top variable ranks across models for cause ", cause, 
-                     " \n based on permutation importance")
-    )
+      title = sprintf("Top variable ranks across models for cause %s\nbased on %s", cause, tag)
+    ) +
+    theme(plot.title = element_text(hjust = 0.5))
   
   if (!is.null(save_path)) {
-    ggsave(save_path, p, width = 10, height = max(4, 0.25 * length(top_vars)), dpi = 200)
+    ggsave(save_path, p, width = 10, height = max(4, 0.25 * length(feature_order)), dpi = 200)
   }
   
   print(p)
-  invisible(list(rank_table = rank_tbl, plot = p))
+  invisible(list(
+    rank_table = rank_tbl,
+    plot = p,
+    feature_order = feature_order,
+    model_order = model_order
+  ))
 }
 
-
+# although it is automatically calculated the integrated importance, 
+#we can also do it manually here to add absolute vals calculateion
 plot_shap_integrated <- function(
     shap_files,
     top_n = 10,
@@ -1991,14 +2434,14 @@ plot_shap_time <- function(
     }
     p <- p +
       ggplot2::scale_color_manual(values = color_map) +
-      ggplot2::scale_fill_manual(values = color_map)
+      ggplot2::scale_fill_manual(values = color_map) 
   }
   
   if (!absolute_values) {
     p <- p + ggplot2::geom_hline(yintercept = 0, linetype = 2)
   }
   
-  print(p)
+  print(p + theme(plot.title = element_text(hjust = 0.5)))
   
   invisible(list(
     fold_values = fold_df,

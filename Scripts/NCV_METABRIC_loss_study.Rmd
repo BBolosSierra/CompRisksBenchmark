@@ -1,0 +1,210 @@
+---
+title: "NCV_METABRIC_loss_study"
+output: html_document
+date: "2026-03-31"
+---
+```{r}
+library(Hmisc)
+library(prodlim)
+library(survival)
+library(purrr)
+library(tibble)
+library(data.table)
+library(ggplot2)
+library(pseudo)
+library(arrow)
+library(ggpointdensity)
+library(scales)
+```
+
+```{r}
+source("../R/utils.R")
+source("../R/registry.R")
+source("../R/model_FGR.R")
+source("../R/model_FGRP.R")
+source("../R/model_RSF.R")
+source("../R/model_csCPH.R")
+source("../R/nested_cv.R")
+source("../R/metrics.R")
+```
+
+```{r}
+mb <- read.csv("../Datasets/METABRIC.csv")
+
+hist(mb$OS_MONTHS, breaks=100)
+```
+```{r}
+mb2 <- mb[mb$VITAL_STATUS %in% c(0,1,2), ]
+mb2$VITAL_STATUS <- factor(mb2$VITAL_STATUS,
+                     levels = c(0,1,2),
+                     labels = c("Censored", "Cause 1", "Cause 2"))
+
+ggplot(mb2, aes(x = OS_MONTHS)) +
+  geom_histogram(bins = 100) +
+  facet_wrap(~ VITAL_STATUS) +
+  labs(x = "Time (months)", y = "Count")
+
+```
+
+
+```{r}
+tmax = max(mb$OS_MONTHS)
+tmin = min(mb$OS_MONTHS)
+# generate sequence
+times <- seq(tmin, tmax, 15)
+# removing the last time to avoid issues when evaluating in particular folds
+times <- times[seq_len(length(times)-6)]
+
+length(times)
+```
+
+
+The original is a copy version of the METABRIC folder. That is to double check that after code modifications, and when running the "fixed" number of epochs without early stopping, the results are exactly the same.
+
+```{r}
+cif_ori = as.data.frame(arrow::read_parquet("../BenchResults/METABRIC_loss_study/DeSurv_original/outer_1/cif_cause_of_interest_1.parquet"))
+
+cif_fixed = as.data.frame(arrow::read_parquet("../BenchResults/METABRIC_loss_study/DeSurv_fixed/outer_1/cif_cause_of_interest_1.parquet"))
+
+
+identical(cif_ori, cif_fixed)
+```
+
+
+```{r}
+data_root <- "../BenchResults"
+dataset   <- "METABRIC_loss_study"
+
+outer_folds = 5
+
+horizon = 60.1
+
+seed = 54
+
+results <- get_results(data_root = data_root, 
+                        dataset = dataset, 
+                        python_models = list("DeSurv_fixed","DeSurv_earlystop", "DeepHit_fixed", "DeepHit_earlystop"), 
+                        r_models = NULL, 
+                        outer_folds = outer_folds, 
+                        horizon =  horizon,
+                        seed = seed,
+                        cause_of_interest = 1, 
+                        sample_curves = TRUE)
+
+
+
+
+plotUtility <- ClinicalUtility(
+  data      = results$all_test_folds,
+  outcome   = "event",
+  ttoutcome = "time",
+  predictors = results$predictor_cols,
+  timepoint = horizon,
+  cmprsk    = TRUE
+)
+
+print(plotUtility)
+
+```
+
+
+```{r}
+print(results$oes)
+
+oes <- results$oes  
+
+oe_df <- do.call(rbind, lapply(names(oes), function(nm) {
+  x <- oes[[nm]]
+
+  data.frame(
+    key   = nm,
+    cause = as.integer(sub(".*cause([0-9]+).*", "\\1", nm)),
+    time  = as.numeric(sub(".*_t([0-9.]+)$", "\\1", nm)),
+    model = sub("^cif_cause[0-9]+_(.*)_t[0-9.]+$", "\\1", nm),
+    OE    = as.numeric(x["OE"]),
+    lower = as.numeric(x["lower"]),
+    upper = as.numeric(x["upper"]),
+    row.names = NULL
+  )
+}))
+
+# example: cause 1 at t=60.1
+df <- subset(oe_df, cause == 1 & abs(time - 60.1) < 1e-8)
+
+ggplot(df, aes(x = reorder(model, OE), y = OE)) +
+  geom_hline(yintercept = 1, linetype = 2, color = "grey50") +
+  geom_errorbar(aes(ymin = lower, ymax = upper), width = 0.15, linewidth = 0.5) +
+  geom_point(size = 2) +
+  coord_flip() +
+  theme_minimal(base_size = 14) +
+  labs(x = NULL, y = "O/E (95% CI)")
+
+```
+```{r}
+res <- results$res
+tab <- summarize_out_of_sample(res, num_causes = 2, times)
+# 
+agg <- aggregate_out_of_sample(tab, metrics = c("bs","ibs","auc","cidx_pec","cidx_survM",
+                                                "ICI","E50","E90","RSB", "Emax"))
+
+model_cols <- list(
+  csCPH   = "#F8766D",
+  DeepHit = "#B79F00",
+  DeSurv  = "#00BA38",
+  FGR     = "#00BFC4",
+  FGRP    = "#619CFF",
+  RSF     = "#F564E3"
+)
+
+plot_out_of_sample(
+  agg,
+  metrics = c("bs", "ibs", "auc", "cidx_pec", "cidx_survM", "ICI", "E50", "E90", "Emax", "RSB"),
+  cause = 1,
+  ylimits = list(
+    bs = c(0, 0.4),
+    ibs = c(0, 0.4),
+    auc = c(0, 1)
+  )
+)
+```
+
+```{r}
+a <- agg[["bs"]]
+a_long <- cbind(
+  a[c("model", "cause", "time")],
+  as.data.frame(a$x)
+)
+
+a_long[(a_long["time"] == 60.1 & a_long["cause"] == 1),]
+```
+
+```{r}
+b <- agg$ibs
+b_long <- cbind(
+  b[c("model", "cause", "time")],
+  as.data.frame(b$x)
+)
+
+b_long[(b_long["time"] == tail(times, 1) & b_long["cause"] == 1),]
+
+```
+```{r}
+tab <- summarize_out_of_sample(results$res_rmlt, num_causes = 2, times = max(times))
+
+agg <- aggregate_out_of_sample(tab, metrics = c("cidx_pec"))
+
+plot_out_of_sample(agg, metrics = c("cidx_pec"),
+                   cause = 1, plot_tau = TRUE)
+```
+
+```{r, echo=TRUE}
+a <- agg[["cidx_pec"]]
+a_long <- cbind(
+  a[c("model", "cause", "time")],
+  as.data.frame(a$x)
+)
+
+a_long[a_long["cause"] == 1,]
+
+```
+
