@@ -200,7 +200,6 @@ class ModelRegister(ABC):
             nsamples=nsamples,
             scale = scale
         )
-    
 
 ############################## 
 # Desurv model 
@@ -212,7 +211,8 @@ class DeSurvRegister(ModelRegister):
     supports_cifshap_t = True
     perm_repeats = 5
     
-    def fit(self, x_tr, t_tr, e_tr, times_abs, causes, cfg, seed, scale):
+    def fit(self, x_tr, t_tr, e_tr, times_abs, causes, cfg, seed, scale,
+            x_va=None, t_va=None, e_va=None): # in case of using early stopping
         torch.manual_seed(seed)
         np.random.seed(seed)
 
@@ -220,6 +220,9 @@ class DeSurvRegister(ModelRegister):
         t_tr = np.asarray(t_tr)
         e_tr = np.asarray(e_tr)
 
+        use_val = bool(cfg.get("use_earlystop_val", False))
+
+        # scaling
         if scale:
             xs_tr, _, scaler, bin_mask = utils._scale_mixed(x_tr, x_tr)
         else:
@@ -227,6 +230,35 @@ class DeSurvRegister(ModelRegister):
 
         tmax = float(np.max(t_tr))
         tt_tr = (t_tr / tmax).astype(np.float32)
+
+        # true when there is earlystop only in the validation
+        if use_val:
+            x_va = np.asarray(x_va)
+            t_va = np.asarray(t_va)
+            e_va = np.asarray(e_va)
+
+            if scale:
+                xs_va = x_va.copy()
+                xs_va[:, ~bin_mask] = scaler.transform(xs_va[:, ~bin_mask]).astype(np.float32)
+            else:
+                xs_va = x_va
+
+            tt_va = (t_va / tmax).astype(np.float32)
+
+            tr_loader, va_loader = utils._make_loaders(
+                xs_tr, tt_tr, e_tr,
+                xs_va, tt_va, e_va,
+                batch_size=cfg["batch_size"]
+            )
+        # when there is not early stoping (fixed epochs)
+        else:
+            tr_loader, _ = utils._make_loaders(
+                xs_tr, tt_tr, e_tr,
+                xs_tr, tt_tr, e_tr,
+                batch_size=cfg["batch_size"]
+            )
+            va_loader = None
+
 
         tr_loader, _ = utils._make_loaders(
             xs_tr, tt_tr, e_tr,
@@ -246,11 +278,12 @@ class DeSurvRegister(ModelRegister):
             tr_loader,
             n_epochs=cfg["max_epochs"],
             logging_freq=1,
-            data_loader_val=None,
+            data_loader_val=va_loader, # none if no early stopping
             max_wait=cfg["patience"]
         )
         model.eval()
 
+        # save
         self.last_torch_model = model
         self.last_tmax = float(tmax)
         self.last_t_chunk = int(cfg.get("t_chunk", 64))
@@ -278,6 +311,9 @@ class DeSurvRegister(ModelRegister):
             x_tr=x_tr,
             t_tr=t_tr,
             e_tr=e_tr,
+            x_va=x_va, # only really used when ealy stopping
+            t_va=t_va, # only really used when ealy stopping
+            e_va=e_va, # only really used when ealy stopping
             times_abs=times_abs,
             causes=causes,
             cfg=cfg,
@@ -286,13 +322,6 @@ class DeSurvRegister(ModelRegister):
         )
 
         cif_va = self.predict_cif_raw(x_va, times_abs, scale)
-
-        #assert len(x_va) == len(t_va) == len(e_va), (
-        #    f"VA mismatch inside model: x_va={len(x_va)}, t_va={len(t_va)}, e_va={len(e_va)}"
-        #)
-        #assert cif_va.shape[0] == len(x_va), (
-        #    f"Prediction mismatch inside model: cif_va.shape={cif_va.shape}, len(x_va)={len(x_va)}"
-        #)
 
         return np.asarray(cif_va, dtype=np.float32)
 
@@ -371,10 +400,15 @@ class DeepHitRegister(ModelRegister):
     supports_importance = True
     supports_cifshap_t: bool = True
     perm_repeats = 5 
-    def fit(self, x_tr, t_tr, e_tr, times_abs, causes, cfg, seed, scale):
+    def fit(self, x_tr, t_tr, e_tr, times_abs, causes, cfg, seed, scale,
+            x_va=None, t_va=None, e_va=None): # for the early stopping 
+        
         x_tr = np.asarray(x_tr)
         t_tr = np.asarray(t_tr)
         e_tr = np.asarray(e_tr)
+
+        # if early stopping included
+        use_val = bool(cfg.get("use_earlystop_val", False))
 
         if scale:
             xs_tr, _, scaler, bin_mask = utils._scale_mixed(x_tr, x_tr)
@@ -402,6 +436,29 @@ class DeepHitRegister(ModelRegister):
         labtrans = LabTransform(cuts=cuts)
         dur_idx, events = labtrans.transform(t_tr, e_tr)
         y_tr = (dur_idx.astype(np.int64), events.astype(np.int64))
+
+        val_data = None
+        if use_val:
+            x_va = np.asarray(x_va)
+            t_va = np.asarray(t_va)
+            e_va = np.asarray(e_va)
+
+            if scale:
+                xs_va = x_va.copy()
+                xs_va[:, self.num_mask] = self.scaler.transform(
+                    xs_va[:, self.num_mask]
+                ).astype(np.float32)
+                xs_va = xs_va.astype(np.float32)
+            else:
+                xs_va = x_va.astype(np.float32)
+
+            dur_idx_va, events_va = labtrans.transform(t_va, e_va.copy())
+            y_va = (
+                dur_idx_va.astype(np.int64),
+                events_va.astype(np.int64)
+            )
+
+            val_data = (xs_va, y_va)
 
         in_features = xs_tr.shape[1]
         ex = cfg.get("extra", {})
@@ -488,11 +545,18 @@ class DeepHitRegister(ModelRegister):
 
         epochs = int(cfg["max_epochs"])
 
+        callbacks = None
+        if use_val:
+            if opt_name == "adamwr":
+                callbacks = [tt.callbacks.EarlyStoppingCycle()]
+            else:
+                callbacks = [tt.callbacks.EarlyStopping(patience=int(cfg["patience"]))]
+
         model.fit(
             xs_tr, y_tr,
             batch_size=bs,
             epochs=epochs,
-            callbacks=None,
+            callbacks=callbacks, # none when no early stopping
             verbose=False,
         )
 
@@ -518,6 +582,9 @@ class DeepHitRegister(ModelRegister):
             x_tr=x_tr,
             t_tr=t_tr,
             e_tr=e_tr,
+            x_va=x_va, 
+            t_va=t_va,
+            e_va=e_va,
             times_abs=times_abs,
             causes=causes,
             cfg=cfg,
