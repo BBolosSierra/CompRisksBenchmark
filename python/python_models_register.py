@@ -79,6 +79,12 @@ class ModelRegister(ABC):
     def fit_predict_cif(self, x_tr, t_tr, e_tr, x_va, t_va, e_va, times_abs, causes, cfg, seed, scale):
         raise NotImplementedError
     
+    def save_fit(self, path: Path):
+        raise NotImplementedError
+
+    def load_fit(self, path: Path, cfg: dict, input_dim: int, n_risks: int):
+        raise NotImplementedError
+    
     def extract_importance(self, *, x_te, t_te, e_te, times_abs, causes, cause_of_interest: int, seed: int, scale: bool):
         if not self.supports_importance:
             return None
@@ -259,13 +265,6 @@ class DeSurvRegister(ModelRegister):
             )
             va_loader = None
 
-
-        tr_loader, _ = utils._make_loaders(
-            xs_tr, tt_tr, e_tr,
-            xs_tr, tt_tr, e_tr,
-            batch_size=cfg["batch_size"]
-        )
-
         model = classes.ODESurvMultiple(
             cfg["lr"],
             xs_tr.shape[1],
@@ -300,7 +299,44 @@ class DeSurvRegister(ModelRegister):
         }
 
         return self
+    
+    def save_fit(self, path: Path):
+        path.mkdir(parents=True, exist_ok=True)
 
+        torch.save(
+            {
+                "state_dict": self.last_torch_model.state_dict(),
+                "tmax": self.last_tmax,
+                "t_chunk": self.last_t_chunk,
+                "scaler": self.scaler,
+                "num_mask": self.num_mask,
+                "meta": self.last_meta,
+            },
+            path / "fit.pt"
+        )
+
+    def load_fit(self, save_dir: Path, cfg: dict, input_dim: int, n_risks: int):
+        ckpt = torch.load(save_dir / "fit.pt", map_location=DEVICE)
+
+        model = classes.ODESurvMultiple(
+            cfg["lr"],
+            input_dim,
+            cfg["hidden_dim"],
+            n_risks,
+            **cfg.get("extra", {})
+        ).to(DEVICE)
+
+        model.load_state_dict(ckpt["state_dict"])
+        model.eval()
+
+        self.last_torch_model = model
+        self.last_tmax = float(ckpt["tmax"])
+        self.last_t_chunk = int(ckpt["t_chunk"])
+        self.scaler = ckpt["scaler"]
+        self.num_mask = ckpt["num_mask"]
+        self.last_meta = ckpt["meta"]
+
+        return self
 
     def fit_predict_cif(self, x_tr, t_tr, e_tr, x_va, t_va, e_va, times_abs, causes, cfg, seed, scale):
         x_va = np.asarray(x_va)
@@ -572,6 +608,69 @@ class DeepHitRegister(ModelRegister):
 
         return self
 
+    def save_fit(self, save_dir: Path):
+        self.last_torch_model.save_net(str(save_dir / "net.pt"))
+
+        torch.save(
+            {
+                "duration_index": self.last_duration_index,
+                "scaler": self.scaler,
+                "num_mask": self.num_mask,
+                "meta": self.last_meta,
+            },
+            save_dir / "fit_meta.pt"
+        )
+    def load_fit(self, save_dir: Path, cfg: dict, input_dim: int, n_risks: int):
+        meta = torch.load(save_dir / "fit_meta.pt", map_location=DEVICE)
+
+        duration_index = np.asarray(meta["duration_index"], dtype=np.float32)
+        T = len(duration_index)
+
+        ex = cfg.get("extra", {})
+        dropout = float(ex.get("dropout", 0.0))
+        batch_norm = bool(ex.get("batch_norm", True))
+
+        num_layers_shared = int(ex.get("num_layers_shared", 2))
+        num_layers_indiv = int(ex.get("num_layers_indiv", 1))
+        hidden_dim_shared = int(ex.get("hidden_dim_shared", cfg["hidden_dim"]))
+        hidden_dim_indiv = int(ex.get("hidden_dim_indiv", hidden_dim_shared))
+
+        num_nodes_shared = [hidden_dim_shared] * num_layers_shared
+        num_nodes_indiv = [hidden_dim_indiv] * num_layers_indiv
+
+        net = CauseSpecificNet(
+            in_features=input_dim,
+            num_nodes_shared=num_nodes_shared,
+            num_nodes_indiv=num_nodes_indiv,
+            num_risks=n_risks,
+            out_features=T,
+            batch_norm=batch_norm,
+            dropout=dropout,
+        )
+
+        lr = float(cfg["lr"])
+        optimizer = tt.optim.Adam(lr=lr)
+
+        alpha = float(ex.get("alpha", 0.2))
+        sigma = float(ex.get("sigma", 0.1))
+
+        model = DeepHit(
+            net,
+            optimizer,
+            alpha=alpha,
+            sigma=sigma,
+            duration_index=duration_index,
+        )
+
+        model.load_net(str(save_dir / "net.pt"))
+
+        self.last_torch_model = model
+        self.last_duration_index = duration_index
+        self.scaler = meta["scaler"]
+        self.num_mask = meta["num_mask"]
+        self.last_meta = meta["meta"]
+
+        return self
 
     def fit_predict_cif(self, x_tr, t_tr, e_tr, x_va, t_va, e_va, times_abs, causes, cfg, seed, scale):
         x_va = np.asarray(x_va)
