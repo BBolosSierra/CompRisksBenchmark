@@ -64,11 +64,27 @@ The original is a copy version of the METABRIC folder. That is to double check t
 ```{r}
 cif_ori = as.data.frame(arrow::read_parquet("../BenchResults/METABRIC_loss_study/DeSurv_original/outer_1/cif_cause_of_interest_1.parquet"))
 
-cif_fixed = as.data.frame(arrow::read_parquet("../BenchResults/METABRIC_loss_study/DeSurv_fixed/outer_1/cif_cause_of_interest_1.parquet"))
+cif_fixed = as.data.frame(arrow::read_parquet("../BenchResults/METABRIC_loss_study/DeSurv_ibs_fixed/outer_1/cif_cause_of_interest_1.parquet"))
 
 
 identical(cif_ori, cif_fixed)
 ```
+```{r}
+model_labels <- c(
+  DeepHit_ibs_fixed      = "DeepHit - fixed epochs, IBS tuning",
+  DeepHit_ibs_earlystop  = "DeepHit - early stopping, IBS tuning",
+  DeepHit_loss_fixed     = "DeepHit - fixed epochs, loss tuning",
+  DeepHit_loss_earlystop = "DeepHit - early stopping, loss tuning",
+
+  DeSurv_ibs_fixed       = "DeSurv - fixed epochs, IBS tuning",
+  DeSurv_ibs_earlystop   = "DeSurv - early stopping, IBS tuning",
+  DeSurv_loss_fixed      = "DeSurv - fixed epochs, loss tuning",
+  DeSurv_loss_earlystop  = "DeSurv - early stopping, loss tuning"
+)
+```
+
+
+### Early stopping
 
 
 ```{r}
@@ -83,7 +99,151 @@ seed = 54
 
 results <- get_results(data_root = data_root, 
                         dataset = dataset, 
-                        python_models = list("DeSurv_fixed","DeSurv_earlystop", "DeepHit_fixed", "DeepHit_earlystop"), 
+                        python_models = list("DeepHit_ibs_fixed",
+                                             "DeepHit_ibs_earlystop", 
+                                             "DeSurv_ibs_fixed", 
+                                             "DeSurv_ibs_earlystop"), 
+                        r_models = NULL, 
+                        outer_folds = outer_folds, 
+                        horizon =  horizon,
+                        seed = seed,
+                        cause_of_interest = 1, 
+                        sample_curves = TRUE, 
+                        model_labels = model_labels)
+
+
+model_cols <- c(
+  DeepHit_ibs_fixed = "#00BA38",
+  DeepHit_ibs_earlystop = "#619CFF",
+  DeSurv_ibs_fixed   = "#F8766D",
+  DeSurv_ibs_earlystop   = "#E6AB02"
+)
+
+plotUtility <- ClinicalUtility(
+  data      = results$all_test_folds,
+  outcome   = "event",
+  ttoutcome = "time",
+  predictors = results$predictor_cols,
+  timepoint = horizon,
+  cmprsk    = TRUE,
+  model_colors = model_cols, 
+  model_labels = model_labels
+)
+
+print(plotUtility)
+
+```
+
+```{r}
+print(results$oes)
+
+oes <- results$oes  
+
+oe_df <- do.call(rbind, lapply(names(oes), function(nm) {
+  x <- oes[[nm]]
+
+  data.frame(
+    key   = nm,
+    cause = as.integer(sub(".*cause([0-9]+).*", "\\1", nm)),
+    time  = as.numeric(sub(".*_t([0-9.]+)$", "\\1", nm)),
+    model = sub("^cif_cause[0-9]+_(.*)_t[0-9.]+$", "\\1", nm),
+    OE    = as.numeric(x["OE"]),
+    lower = as.numeric(x["lower"]),
+    upper = as.numeric(x["upper"]),
+    row.names = NULL
+  )
+}))
+
+# example: cause 1 at t=60.1
+df <- subset(oe_df, cause == 1 & abs(time - 60.1) < 1e-8)
+
+ggplot(df, aes(x = reorder(model_labels[model], OE), y = OE)) +
+  geom_hline(yintercept = 1, linetype = 2, color = "grey50") +
+  geom_errorbar(aes(ymin = lower, ymax = upper), width = 0.15, linewidth = 0.5) +
+  geom_point(size = 2) +
+  coord_flip() +
+  theme_minimal(base_size = 14) +
+  labs(x = NULL, y = "O/E (95% CI)")
+
+```
+```{r}
+res <- results$res
+tab <- summarize_out_of_sample(res, num_causes = 2, times)
+# 
+agg <- aggregate_out_of_sample(tab, metrics = c("bs","ibs","auc","cidx_pec","cidx_survM",
+                                                "ICI","E50","E90","RSB", "Emax"))
+
+plot_out_of_sample(
+  agg,
+  metrics = c("bs", "ibs", "auc", "cidx_pec", "cidx_survM", "ICI", "E50", "E90", "Emax", "RSB"),
+  cause = 1,
+  ylimits = list(
+    bs = c(0, 0.4),
+    ibs = c(0, 0.25),
+    auc = c(0, 1), 
+    ICI = c(0, 0.4)
+  ), 
+)
+```
+
+
+```{r}
+a <- agg[["auc"]]
+a_long <- cbind(
+  a[c("model", "cause", "time")],
+  as.data.frame(a$x)
+)
+
+a_long[(a_long["time"] == 60.1 & a_long["cause"] == 1),]
+```
+
+```{r}
+a <- agg[["bs"]]
+a_long <- cbind(
+  a[c("model", "cause", "time")],
+  as.data.frame(a$x)
+)
+
+a_long[(a_long["time"] == 60.1 & a_long["cause"] == 1),]
+```
+
+```{r}
+b <- agg$ibs
+b_long <- cbind(
+  b[c("model", "cause", "time")],
+  as.data.frame(b$x)
+)
+
+b_long[(b_long["time"] == tail(times, 1) & b_long["cause"] == 1),]
+
+```
+```{r}
+tab <- summarize_out_of_sample(results$res_rmlt, num_causes = 2, times = max(times))
+
+agg <- aggregate_out_of_sample(tab, metrics = c("cidx_pec"))
+
+plot_out_of_sample(agg, metrics = c("cidx_pec"),
+                   cause = 1, plot_tau = TRUE)
+```
+
+### Criterion
+
+
+```{r}
+data_root <- "../BenchResults"
+dataset   <- "METABRIC_loss_study"
+
+outer_folds = 5
+
+horizon = 60.1
+
+seed = 54
+
+results <- get_results(data_root = data_root, 
+                        dataset = dataset, 
+                        python_models = list("DeepHit_ibs_fixed",
+                                             "DeepHit_loss_fixed", 
+                                             "DeepHit_ctd_fixed"), 
                         r_models = NULL, 
                         outer_folds = outer_folds, 
                         horizon =  horizon,
@@ -147,25 +307,28 @@ tab <- summarize_out_of_sample(res, num_causes = 2, times)
 agg <- aggregate_out_of_sample(tab, metrics = c("bs","ibs","auc","cidx_pec","cidx_survM",
                                                 "ICI","E50","E90","RSB", "Emax"))
 
-model_cols <- list(
-  csCPH   = "#F8766D",
-  DeepHit = "#B79F00",
-  DeSurv  = "#00BA38",
-  FGR     = "#00BFC4",
-  FGRP    = "#619CFF",
-  RSF     = "#F564E3"
-)
-
 plot_out_of_sample(
   agg,
   metrics = c("bs", "ibs", "auc", "cidx_pec", "cidx_survM", "ICI", "E50", "E90", "Emax", "RSB"),
   cause = 1,
   ylimits = list(
-    bs = c(0, 0.4),
-    ibs = c(0, 0.4),
-    auc = c(0, 1)
-  )
+    bs = c(0, 0.25),
+    ibs = c(0, 0.25),
+    auc = c(0, 1), 
+    ICI = c(0, 0.25)
+  ), 
 )
+```
+
+
+```{r}
+a <- agg[["auc"]]
+a_long <- cbind(
+  a[c("model", "cause", "time")],
+  as.data.frame(a$x)
+)
+
+a_long[(a_long["time"] == 60.1 & a_long["cause"] == 1),]
 ```
 
 ```{r}
