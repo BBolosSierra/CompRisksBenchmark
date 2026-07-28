@@ -1,0 +1,29 @@
+FROM rocker/r-ver:4.5.1
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV RENV_CONFIG_AUTOLOADER_ENABLED=FALSE
+
+WORKDIR /project
+
+RUN apt-get update \
+    && apt-get install --no-install-recommends -y \
+        build-essential \
+        git \
+        curl \
+        cmake \
+        pkg-config \
+        zlib1g-dev \
+        libcurl4-openssl-dev \
+        libssl-dev \
+        libxml2-dev \
+    && rm -rf /var/lib/apt/lists/*
+  
+RUN R -e "install.packages('renv', repos = 'https://cloud.r-project.org')"
+
+COPY R/renv.lock /project/renv.lock
+
+RUN R -e "renv::restore(lockfile = '/project/renv.lock', prompt = FALSE)"
+
+COPY R/ /project/
+  
+CMD ["R"]
