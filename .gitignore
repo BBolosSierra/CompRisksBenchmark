@@ -1,0 +1,8 @@
+.Rproj.user
+.Rhistory
+.RData
+.Ruserdata
+R/renv/library/
+R/renv/staging/
+# ignore private dataset results
+BenchResults/GRI
