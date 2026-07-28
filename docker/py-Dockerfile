@@ -1,0 +1,35 @@
+FROM condaforge/miniforge3:latest
+# FROM --platform=linux/amd64 condaforge/miniforge3:latest
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /project
+
+RUN apt-get update \
+    && apt-get install --no-install-recommends -y \
+        build-essential \
+        git \
+        curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# the same one created for hpc eddie
+COPY python/environment.hpc.yml /tmp/environment.yml
+
+RUN conda env create \
+        --file /tmp/environment.yml \
+        --name desurv \
+    && conda clean --all --yes \
+    && rm /tmp/environment.yml
+
+ENV PATH="/opt/conda/envs/desurv/bin:${PATH}" \
+    R_HOME="/opt/conda/envs/desurv/lib/R" \
+    KMP_AFFINITY=disabled \
+    OMP_NUM_THREADS=1 \
+    MKL_NUM_THREADS=1 \
+    OPENBLAS_NUM_THREADS=1
+
+COPY python/ /project/
+
+CMD ["python"]
