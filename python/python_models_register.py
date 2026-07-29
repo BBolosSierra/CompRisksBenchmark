@@ -703,6 +703,7 @@ class DeepHitRegister(ModelRegister):
         dur_idx_va, events_va = labtrans.transform(t_va, e_va)
         y_va = (dur_idx_va.astype(np.int64), events_va.astype(np.int64))
 
+        # when we want to extract the validation loss
         bs = int(cfg["batch_size"])
         bs = min(bs, max(1, len(xs_va)))
 

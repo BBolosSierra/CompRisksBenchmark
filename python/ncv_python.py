@@ -55,6 +55,8 @@ from pycox.preprocessing.label_transforms import LabTransDiscreteTime
 
 import hyperparam_dics
 
+import metrics
+
 MODEL_REGISTRY = {}
 MODEL_REGISTRY["DeSurv"] = DeSurvRegister() 
 MODEL_REGISTRY["DeepHit"] = DeepHitRegister()
@@ -140,8 +142,23 @@ def _fit_inner(registered_model: ModelRegister,
         return float(ibs_per_cause[ci_target])
 
     elif hp_metric == "loss":
-        raise RuntimeError(
-            f"Errors during implementation, only fixed for now")
+        if not hasattr(registered_model, "last_meta"):
+            raise RuntimeError("Model has no last_meta after fitting.")
+        else:
+            return float(registered_model.last_meta["last_val_loss"])
+        
+    elif hp_metric == "cindex":
+        ctd = utils.score_ctd_cindex(cif=cif_va,
+            durations=t_va,
+            events=e_va,
+            times=times_abs,
+            causes=causes,
+            cause_of_interest=cause_of_interest,
+            method="adj_antolini",
+        )
+        # as the higher the better
+        print(ctd)
+        return -ctd
 
     else:
         raise ValueError(f"Unknown hp_metric: {hp_metric}")
@@ -241,13 +258,14 @@ def run_fold(v: int, man: dict, times_abs: np.ndarray, data_dir: Path, out_root:
     #m_outer = len(outer_items)
     
     # if conformal...
-    has_calibration = bool(man.get("has_calibration", False))
-    calib_path = outer_fold_dir / "calib.parquet" if has_calibration else None
+    #has_calibration = bool(man.get("has_calibration", False))
+    #calib_path = outer_fold_dir / "calib.parquet" if has_calibration else None
     outer_pairs = utils._split_pairs(outer_fold_dir, "train", "test")
     outer_items = [
-        utils._load_pair(trp, tep, feature_cols, calib_path=calib_path)
+        utils._load_pair(trp, tep, feature_cols)
         for (trp, tep) in outer_pairs
     ]
+
     # reference outer m = 1 just to hget the number of causes present...
     ref = outer_items[0]
     causes = np.unique(ref["e_tr"][ref["e_tr"] != 0]).astype(int)
@@ -482,7 +500,7 @@ def nested_posthoc_interpretability(
     data_dir,
     dataset,
     model_key,
-    outer_folds,
+    outer_fold,
     cause,
     cifshap_times,
     cifshap_bg_size=200,
@@ -498,217 +516,223 @@ def nested_posthoc_interpretability(
 
     man, _ = utils.load_manifest_times(data_dir)
 
-    for v in range(1, outer_folds + 1):
-        print(f"[CIFSHAP] outer fold {v}")
+    v = outer_fold
 
-        outer_fold_dir = data_dir / f"outer_{v}"
-        out_dir = utils.build_store_paths(out_root, dataset, model_key, v)
+    outer_fold_dir = data_dir / f"outer_{v}"
+    out_dir = utils.build_store_paths(out_root, dataset, model_key, v)
 
-        selection = json.loads((out_dir / "selection.json").read_text())
-        best_cfg = selection["best_cfg"]
+    selection = json.loads((out_dir / "selection.json").read_text())
+    best_cfg = selection["best_cfg"]
 
-        probe = outer_fold_dir / "train_imp_1.parquet"
-        if not probe.exists():
-            probe = outer_fold_dir / "train.parquet"
+    probe = outer_fold_dir / "train_imp_1.parquet"
+    if not probe.exists():
+        probe = outer_fold_dir / "train.parquet"
 
-        tmp = pd.read_parquet(probe)
-        feature_cols = utils._infer_feature_cols(man, tmp)
+    tmp = pd.read_parquet(probe)
+    feature_cols = utils._infer_feature_cols(man, tmp)
 
-        outer_pairs = utils._split_pairs(outer_fold_dir, "train", "test")
-        outer_items = [
-            utils._load_pair(trp, tep, feature_cols)
-            for (trp, tep) in outer_pairs
-        ]
+    outer_pairs = utils._split_pairs(outer_fold_dir, "train", "test")
+    outer_items = [
+        utils._load_pair(trp, tep, feature_cols)
+        for (trp, tep) in outer_pairs
+    ]
 
-        o0 = outer_items[0]
+    o0 = outer_items[0]
 
-        colnames = o0.get("colnames")
-        if colnames is None:
-            colnames = [f"x{j}" for j in range(o0["x_te"].shape[1])]
+    colnames = o0.get("colnames")
+    if colnames is None:
+        colnames = [f"x{j}" for j in range(o0["x_te"].shape[1])]
 
-        causes = np.unique(o0["e_tr"][o0["e_tr"] != 0]).astype(int)
-        input_dim = int(o0["x_tr"].shape[1])
-        n_risks = int(len(causes))
+    causes = np.unique(o0["e_tr"][o0["e_tr"] != 0]).astype(int)
+    input_dim = int(o0["x_tr"].shape[1])
+    n_risks = int(len(causes))
 
-        # to match the R ids
-        if explain_ids_path is not None:
-            explain_ids = (
-                pd.read_csv(explain_ids_path)["row_id"]
+    # to match the R ids
+    if explain_ids_path is not None:
+        explain_ids = (
+            pd.read_csv(explain_ids_path)["row_id"]
+            .astype(str)
+            .to_numpy()
+        )
+        print(f"[CifSHAP] using pregenerated explained ids of {len(explain_ids)} length.")
+    else:
+        rng = np.random.default_rng(seed + 9999 * v)
+        n_te = o0["x_te"].shape[0]
+
+        print("[CifSHAP] generating random explained ids.")
+        
+        if n_te > cifshap_n_explain:
+            explain_idx = np.sort(
+                rng.choice(
+                    n_te,
+                    size=int(cifshap_n_explain),
+                    replace=False,
+                )
+            )
+        else:
+            explain_idx = np.arange(n_te)
+
+        explain_ids = np.asarray(o0["te_id"])[explain_idx].astype(str)
+
+    shap_items = []
+    expected_items = []
+
+    for m, o in enumerate(outer_items, start=1):
+        print(f"  [CifSHAP] imputation {m}")
+
+        fit_dir = out_dir / "fits" / f"imp_{m}"
+
+        registered_model = MODEL_REGISTRY[model_key]
+        registered_model.load_fit(
+            fit_dir,
+            cfg=best_cfg,
+            input_dim=input_dim,
+            n_risks=n_risks,
+        )
+
+        te_id = np.asarray(o["te_id"]).astype(str)
+
+        missing_explain = set(explain_ids) - set(te_id)
+        if missing_explain:
+            raise ValueError(
+                f"Some explain_ids are not in outer test fold {v}: "
+                f"{missing_explain}"
+            )
+
+        explain_pos = np.array(
+            [np.where(te_id == rid)[0][0] for rid in explain_ids],
+            dtype=int,
+        )
+
+        x_explain = np.asarray(o["x_te"], dtype=float)[explain_pos]
+
+        tr_id = np.asarray(o["tr_id"]).astype(str)
+
+        # we might want specific ids matching with the R ones..
+        if background_ids_path is not None:
+            
+            background_ids = (
+                pd.read_csv(background_ids_path)["row_id"]
                 .astype(str)
                 .to_numpy()
             )
-        else:
-            rng = np.random.default_rng(seed + 9999 * v)
-            n_te = o0["x_te"].shape[0]
+            print(f"[CifSHAP] using pregenerated background ids of {len(background_ids)} length.")
+            
+            missing_background = set(background_ids) - set(tr_id)
+            if missing_background:
+                raise ValueError(
+                    f"Some background_ids are not in outer train fold {v}, "
+                    f"imputation {m}: {missing_background}"
+                )
 
-            if n_te > cifshap_n_explain:
-                explain_idx = np.sort(
-                    rng.choice(
-                        n_te,
-                        size=int(cifshap_n_explain),
+            bg_pos = np.array(
+                [np.where(tr_id == rid)[0][0] for rid in background_ids],
+                dtype=int,
+            )
+        else:
+            rng_m = np.random.default_rng(seed + 10_000 * v + m)
+            n_bg = o["x_tr"].shape[0]
+            
+            print("[CifSHAP] generating random background ids.")
+            
+            if n_bg > cifshap_bg_size:
+                bg_pos = np.sort(
+                    rng_m.choice(
+                        n_bg,
+                        size=int(cifshap_bg_size),
                         replace=False,
                     )
                 )
             else:
-                explain_idx = np.arange(n_te)
+                bg_pos = np.arange(n_bg)
 
-            explain_ids = np.asarray(o0["te_id"])[explain_idx].astype(str)
+        x_background = np.asarray(o["x_tr"], dtype=float)[bg_pos]
 
-        shap_items = []
-        expected_items = []
-
-        for m, o in enumerate(outer_items, start=1):
-            print(f"  [CIFSHAP] imputation {m}")
-
-            fit_dir = out_dir / "fits" / f"imp_{m}"
-
-            registered_model = MODEL_REGISTRY[model_key]
-            registered_model.load_fit(
-                fit_dir,
-                cfg=best_cfg,
-                input_dim=input_dim,
-                n_risks=n_risks,
-            )
-
-            te_id = np.asarray(o["te_id"]).astype(str)
-
-            missing_explain = set(explain_ids) - set(te_id)
-            if missing_explain:
-                raise ValueError(
-                    f"Some explain_ids are not in outer test fold {v}: "
-                    f"{missing_explain}"
-                )
-
-            explain_pos = np.array(
-                [np.where(te_id == rid)[0][0] for rid in explain_ids],
-                dtype=int,
-            )
-
-            x_explain = np.asarray(o["x_te"], dtype=float)[explain_pos]
-
-            tr_id = np.asarray(o["tr_id"]).astype(str)
-
-            # we might want specific ids matching with the R ones..
-            if background_ids_path is not None:
-                background_ids = (
-                    pd.read_csv(background_ids_path)["row_id"]
-                    .astype(str)
-                    .to_numpy()
-                )
-
-                missing_background = set(background_ids) - set(tr_id)
-                if missing_background:
-                    raise ValueError(
-                        f"Some background_ids are not in outer train fold {v}, "
-                        f"imputation {m}: {missing_background}"
-                    )
-
-                bg_pos = np.array(
-                    [np.where(tr_id == rid)[0][0] for rid in background_ids],
-                    dtype=int,
-                )
-            else:
-                rng_m = np.random.default_rng(seed + 10_000 * v + m)
-                n_bg = o["x_tr"].shape[0]
-
-                if n_bg > cifshap_bg_size:
-                    bg_pos = np.sort(
-                        rng_m.choice(
-                            n_bg,
-                            size=int(cifshap_bg_size),
-                            replace=False,
-                        )
-                    )
-                else:
-                    bg_pos = np.arange(n_bg)
-
-            x_background = np.asarray(o["x_tr"], dtype=float)[bg_pos]
-
-            payload = registered_model.extract_cifshap_t(
-                x_background=x_background,
-                x_explain=x_explain,
-                times_abs=np.asarray(cifshap_times, dtype=float),
-                cause_of_interest=int(cause),
-                feature_names=colnames,
-                nsamples=int(cifshap_nsamples),
-                seed=int(seed + 100_000 * v + m),
-                scale=scale,
-            )
-
-            shap_items.append(payload["shap_values"])
-            expected_items.append(payload["expected_values"])
-
-            if DEVICE.type == "cuda":
-                torch.cuda.empty_cache()
-
-        # ( M background samples, Number of patients explained, covariatse, times)
-        shap_arr = np.stack(shap_items, axis=0)
-        # (M background, times)
-        exp_arr = np.stack(expected_items, axis=0)
-
-        shap_pooled = shap_arr.mean(axis=0)
-        exp_pooled = exp_arr.mean(axis=0)
-
-        shap_std_between_imp = (
-            shap_arr.std(axis=0, ddof=1)
-            if shap_arr.shape[0] > 1
-            else None
-        )
-
-        exp_std_between_imp = (
-            exp_arr.std(axis=0, ddof=1)
-            if exp_arr.shape[0] > 1
-            else None
-        )
-
-        meta = {
-            "method": "KernelSHAP_CifSHAP_t",
-            "model": model_key,
-            "outer_fold": int(v),
-            "m": int(len(outer_items)),
-            "cause_of_interest": int(cause),
-            "times_abs": np.asarray(cifshap_times, dtype=float).tolist(),
-            "n_explained": int(shap_pooled.shape[0]),
-            "n_background": int(x_background.shape[0]),
-            "nsamples": int(cifshap_nsamples),
-            "seed": int(seed),
-            "pooled": True,
-            "background_ids_path": str(background_ids_path)
-            if background_ids_path is not None
-            else None,
-            "explain_ids_path": str(explain_ids_path)
-            if explain_ids_path is not None
-            else None,
-            "shap_std_between_imp": (
-                shap_std_between_imp.tolist()
-                if shap_std_between_imp is not None
-                else None
-            ),
-            "expected_std_between_imp": (
-                exp_std_between_imp.tolist()
-                if exp_std_between_imp is not None
-                else None
-            ),
-        }
-
-        utils._export_cifshap_t(
-            out_dir,
-            shap_values=shap_pooled,
-            expected_values=exp_pooled,
-            shap_values_all_imp=shap_arr,
-            expected_values_all_imp=exp_arr,
+        payload = registered_model.extract_cifshap_t(
+            x_background=x_background,
+            x_explain=x_explain,
             times_abs=np.asarray(cifshap_times, dtype=float),
             cause_of_interest=int(cause),
-            te_id=explain_ids,
             feature_names=colnames,
-            pooled=True,
-            meta=meta,
+            nsamples=int(cifshap_nsamples),
+            seed=int(seed + 100_000 * v + m),
+            scale=scale,
         )
+
+        shap_items.append(payload["shap_values"])
+        expected_items.append(payload["expected_values"])
+
+        if DEVICE.type == "cuda":
+            torch.cuda.empty_cache()
+
+    # ( M background samples, Number of patients explained, covariatse, times)
+    shap_arr = np.stack(shap_items, axis=0)
+    # (M background, times)
+    exp_arr = np.stack(expected_items, axis=0)
+
+    shap_pooled = shap_arr.mean(axis=0)
+    exp_pooled = exp_arr.mean(axis=0)
+
+    shap_std_between_imp = (
+        shap_arr.std(axis=0, ddof=1)
+        if shap_arr.shape[0] > 1
+        else None
+    )
+
+    exp_std_between_imp = (
+        exp_arr.std(axis=0, ddof=1)
+        if exp_arr.shape[0] > 1
+        else None
+    )
+
+    meta = {
+        "method": "KernelSHAP_CifSHAP_t",
+        "model": model_key,
+        "outer_fold": int(v),
+        "m": int(len(outer_items)),
+        "cause_of_interest": int(cause),
+        "times_abs": np.asarray(cifshap_times, dtype=float).tolist(),
+        "n_explained": int(shap_pooled.shape[0]),
+        "n_background": int(x_background.shape[0]),
+        "nsamples": int(cifshap_nsamples),
+        "seed": int(seed),
+        "pooled": True,
+        "background_ids_path": str(background_ids_path)
+        if background_ids_path is not None
+        else None,
+        "explain_ids_path": str(explain_ids_path)
+        if explain_ids_path is not None
+        else None,
+        "shap_std_between_imp": (
+            shap_std_between_imp.tolist()
+            if shap_std_between_imp is not None
+            else None
+        ),
+        "expected_std_between_imp": (
+            exp_std_between_imp.tolist()
+            if exp_std_between_imp is not None
+            else None
+        ),
+    }
+
+    utils._export_cifshap_t(
+        out_dir,
+        shap_values=shap_pooled,
+        expected_values=exp_pooled,
+        shap_values_all_imp=shap_arr,
+        expected_values_all_imp=exp_arr,
+        times_abs=np.asarray(cifshap_times, dtype=float),
+        cause_of_interest=int(cause),
+        te_id=explain_ids,
+        feature_names=colnames,
+        pooled=True,
+        meta=meta,
+    )
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data_dir", type=str, default="../BenchResults/METABRIC")
-    ap.add_argument("--hp_metric", type=str, default="ibs", choices=["ibs", "loss"], 
+    ap.add_argument("--hp_metric", type=str, default="ibs", choices=["ibs", "loss", "cindex"], 
                     help="Metric used for inner-loop hyperparameter selection")
     ap.add_argument("--train_mode", type=str,default="fixed", choices=["fixed", "earlystop"], help="Whether to use validation-based early stopping during training")
     ap.add_argument("--out_root", type=str, default="../BenchResults/")
@@ -722,8 +746,8 @@ def main():
     ap.add_argument("--scale", type=bool, default=True) 
     args = ap.parse_args()
 
-    training = True
-    interpretability = False
+    training = False
+    interpretability = True
     curves = False
 
     #rng = np.random.default_rng(args.seed)
@@ -762,34 +786,34 @@ def main():
                 dataset=args.dataset, model=args.model, seed_base=args.seed, hp_metric=args.hp_metric, 
                 max_epochs=args.max_epochs, patience=args.patience, cause_of_interest = args.cause_of_interest,
                 HP_GRID = HP_GRID, 
-                # dataset scaling?
-                scale = True,
-                # shap stuff
-                #do_cifshap_t=True,
-                #cifshap_bg_size=50,
-                #cifshap_n_explain=25,
-                #cifshap_time_idx=None,
-                #cifshap_nsamples=250 # previously 100
+                scale = True
             )
             paths.append(p)
 
     if interpretability:
+        # for METABRIC
+        times_red = times[::2]
+
         for v in range(1, V+1):
+            out_dir_v = out_root / args.dataset / "FGRP" / f"outer_{v}"
+            ids_dir = out_dir_v / "cifshap_ids"
+
             nested_posthoc_interpretability(
                 out_root=out_root,
                 data_dir=data_dir,
                 dataset=args.dataset,
                 model_key=args.model,
-                outer_folds=v,
+                outer_fold=v,
                 cause=1,
-                cifshap_times=times,
-                cifshap_bg_size=50,
-                cifshap_n_explain=25,
+                cifshap_times=times_red,
+                #cifshap_times=times,
+                cifshap_bg_size=400,
+                cifshap_n_explain=50,
                 cifshap_nsamples=100,
                 seed=123,
                 scale=True,
-                background_ids_path=None,
-                explain_ids_path=None
+                background_ids_path=ids_dir / f"background_ids_fold_{v}_imp_1_cause_1.csv",
+                explain_ids_path=ids_dir / f"explain_ids_fold_{v}_imp_1_cause_1.csv",
             )
 
     if curves:

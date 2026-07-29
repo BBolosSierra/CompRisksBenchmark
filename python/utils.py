@@ -6,6 +6,7 @@ import matplotlib.pyplot as plt
 from matplotlib.ticker import MultipleLocator
 import sys
 import argparse
+import seaborn as sns
 import json
 import torch
 from torch.utils.data import TensorDataset, DataLoader
@@ -266,8 +267,9 @@ def remake_X(train_df: pd.DataFrame, new_df: pd.DataFrame, feature_cols: list[st
         tr_c = tr[c].astype("string")
         nw_c = nw[c].astype("string")
 
-        levels = pd.Index(tr_c.dropna().unique())
-        unk = pd.Index(nw_c.dropna().unique()).difference(levels)
+        levels = sorted(tr_c.dropna().unique().tolist())
+
+        unk = pd.Index(nw_c.dropna().unique()).difference(pd.Index(levels))
         if len(unk):
             raise ValueError(f"Unknown levels in '{c}': {unk.tolist()}")
 
@@ -280,8 +282,8 @@ def remake_X(train_df: pd.DataFrame, new_df: pd.DataFrame, feature_cols: list[st
         nw[c] = pd.to_numeric(nw[c], errors="coerce")
 
     # model.matrix like in R..
-    X_tr = pd.get_dummies(tr, columns=cat_cols, drop_first=True)
-    X_nw = pd.get_dummies(nw, columns=cat_cols, drop_first=True)
+    X_tr = pd.get_dummies(tr, columns=cat_cols, drop_first=True, prefix_sep="")
+    X_nw = pd.get_dummies(nw, columns=cat_cols, drop_first=True, prefix_sep="")
 
     # We need the same columns in train thatn in test, otherwise 
     # it can be a mismatch when test does not contain a specific dummy
@@ -481,11 +483,11 @@ def _export_cifshap_t(
     meta,
 ):
     np.savez_compressed(
-        out_dir / "cifshap_t.npz",
+        out_dir / f"cifshap_t_{cause_of_interest}.npz",
         shap_values=np.asarray(shap_values, dtype=np.float32), 
         expected_values=np.asarray(expected_values, dtype=np.float32), 
         shap_values_all_imp = np.asarray(shap_values_all_imp, dtype=np.float32),
-        expected_values_all_imp = np.asarray(expected_values_all_imp, dtype=np.float32),
+        expected_values_all_imp = np.asarray(shap_values_all_imp, dtype=np.float32),
         times_abs=np.asarray(times_abs, dtype=np.float32),
         te_id=np.asarray(te_id),
         feature_names=np.asarray(feature_names, dtype=object),
@@ -503,7 +505,7 @@ def _export_cifshap_t(
         "integrated_importance": integrated.tolist(),
         "meta": meta,
     }
-    (out_dir / "cifshap_t_summary.json").write_text(json.dumps(payload, indent=2))
+    (out_dir / f"cifshap_t_summary_{cause_of_interest}.json").write_text(json.dumps(payload, indent=2))
 
 ############# Related with metrics
 
@@ -591,6 +593,42 @@ def score_from_cifs_weighted(
     }
 
     return out_dict
+
+def score_ctd_cindex(
+    cif,
+    durations,
+    events,
+    times,
+    causes,
+    cause_of_interest,
+    method="adj_antolini",
+):
+    cif = np.asarray(cif, dtype=float)
+    durations = np.asarray(durations, dtype=float)
+    events = np.asarray(events)
+    times = np.asarray(times, dtype=float)
+    causes = np.asarray(causes, dtype=int)
+
+    n, T, K = cif.shape
+
+    cause_idx = int(np.where(causes == int(cause_of_interest))[0][0])
+    events_cause = (events == int(cause_of_interest)).astype(np.int32)
+
+    cif_cause = np.ascontiguousarray(cif[:, :, cause_idx].T, dtype=float)
+
+    cif_idx = np.searchsorted(times, durations, side="right") - 1
+    cif_idx = np.clip(cif_idx, 0, len(times) - 1).astype(np.int64)
+
+    ctd_antolini = concordance_td_pycox(
+            durations=durations,
+            events=events_cause,
+            cif=cif_cause,
+            cif_idx=cif_idx,
+            method=method,
+            cause_of_interest=int(cause_of_interest))
+
+    return ctd_antolini
+
 
 def reconstruct_cif_array(df_cif, df_test, model, times, causes):
     n = df_test.shape[0]
@@ -690,7 +728,10 @@ def run_all_models(
 
             elif model in ("DeSurv", "DeepHit","DeepHit_fixed_ibs", "DeepHit_early_ibs", 
                            "DeepHit_early_loss", "DeepHit_fixed_loss", "DeSurv_fixed_ibs", 
-                           "DeSurv_early_ibs", "DeSurv_early_loss", "DeSurv_fixed_loss"):
+                           "DeSurv_early_ibs", "DeSurv_early_loss", "DeSurv_fixed_loss", 
+                           "DeepHit_ibs_fixed", "DeepHit_loss_fixed", "DeepHit_ctd_fixed", 
+                           "DeepHit_ibs_fixed","DeepHit_ibs_earlystop", "DeSurv_ibs_fixed",
+                           "DeSurv_ibs_earlystop"):
                 # we need to map because the way the df_test is saved in R
                 row_index = pd.Categorical(
                     df_cif["row_id"].astype(str), categories=df_test["row_id"].astype(str), ordered=True
@@ -705,6 +746,8 @@ def run_all_models(
                 cif_vec = df_cif["cif"].to_numpy()
                 out = np.empty((n, K, Tm), dtype=float)
                 out[row_index, cause_index, time_index] = cif_vec
+            else: 
+                raise ValueError(f"Unknown model")
             
             #perm_path = fold_dir_model / "perm_importance.json"
             perm_path = fold_dir_model / "importance.json"
@@ -970,7 +1013,7 @@ def plot_out_of_sample(agg, metric="cidx", cause=None):
     plt.show()
 
 
-def plot_shap_time(
+'''def plot_shap_time(
     shap_files,
     top_n=10,
     ci_level=0.95,
@@ -1059,8 +1102,388 @@ def plot_shap_time(
     plt.tight_layout()
     plt.show()
 
-    return plot_df, rank
+    return plot_df, rank'''
 
+from scipy import stats
+
+### with stratification
+'''def plot_shap_time(
+    shap_files,
+    top_n=10,
+    ci_level=0.95,
+    absolute_values=True,
+    color_map=None,
+    stratify=False,
+    test_data_root=None,
+):
+    alpha = 1 - ci_level
+    rows = []
+
+    for fold, fpath in enumerate(shap_files, start=1):
+        obj = np.load(fpath, allow_pickle=True)
+
+        shap_values = obj["shap_values"] 
+        times = obj["times_abs"]
+        features = list(obj["feature_names"])
+
+        if stratify:
+            test_df = pd.read_parquet(Path(test_data_root) / f"outer_{fold}" / "test.parquet")
+            event_map = dict(zip(test_df["row_id"].astype(str), test_df["event"]))
+            ids = obj["te_id"].astype(str)
+            strata = np.array([event_map[i] for i in ids])
+        else:
+            strata = np.repeat("all", shap_values.shape[0])
+
+        for ev in np.unique(strata):
+            idx = np.where(strata == ev)[0]
+            vals = shap_values[idx]
+
+            vals = np.abs(vals) if absolute_values else vals
+            mean_vals = vals.mean(axis=0) 
+
+            for j, feat in enumerate(features):
+                for k, t in enumerate(times):
+                    rows.append({
+                        "fold": fold,
+                        "event": ev,
+                        "feature": feat,
+                        "time": float(t),
+                        "value": float(mean_vals[j, k]),
+                    })
+
+    df = pd.DataFrame(rows)
+
+    rank = (
+        df.groupby(["fold", "feature"])
+        .apply(lambda g: np.trapezoid(g.sort_values("time")["value"],
+                                      x=g.sort_values("time")["time"]))
+        .reset_index(name="integrated")
+    )
+
+    rank = (
+        rank.groupby("feature")["integrated"]
+        .mean()
+        .reset_index()
+    )
+
+    rank["rank_value"] = rank["integrated"].abs() if not absolute_values else rank["integrated"]
+    rank = rank.sort_values("rank_value", ascending=False)
+
+    keep = rank["feature"].head(top_n).tolist()
+
+    group_cols = ["event", "feature", "time"] if stratify else ["feature", "time"]
+
+    plot_df = (
+        df[df["feature"].isin(keep)]
+        .groupby(group_cols)["value"]
+        .agg(["mean", "std", "count"])
+        .reset_index()
+        .rename(columns={"std": "sd", "count": "n"})
+    )
+
+    plot_df["se"] = plot_df["sd"] / np.sqrt(plot_df["n"])
+
+    plot_df["tcrit"] = plot_df["n"].apply(
+        lambda n: stats.t.ppf(1 - alpha / 2, df=n - 1) if n > 1 else np.nan
+    )
+
+    plot_df["lower"] = plot_df["mean"] - plot_df["tcrit"] * plot_df["se"]
+    plot_df["upper"] = plot_df["mean"] + plot_df["tcrit"] * plot_df["se"]
+
+    g = sns.FacetGrid(
+        plot_df,
+        col="event" if stratify else None,
+        hue="feature",
+        height=9,
+        aspect=0.9,
+        sharey=True,
+        palette=color_map,
+    )
+
+    def draw(data, **kwargs):
+        ax = plt.gca()
+
+        for tt in data["time"].unique():
+            ax.axvline(
+                x=tt,
+                linestyle="--",
+                color="grey",
+                linewidth=0.8,
+                alpha=0.5
+            )
+
+        for feat, sub in data.groupby("feature"):
+            sub = sub.sort_values("time")
+            col = None if color_map is None else color_map.get(feat)
+            line = ax.plot(sub["time"], sub["mean"], linewidth=2.5, label=feat, color=col)[0]
+
+            ax.fill_between(
+                sub["time"],
+                sub["lower"],
+                sub["upper"],
+                alpha=0.15,
+                color=line.get_color(),
+            )
+
+        if not absolute_values:
+            ax.axhline(0, linestyle="--", color="black", linewidth=1,)
+
+        ax.tick_params(axis="both", labelsize=22)
+        ax.set_xlabel("Time",fontsize=19)
+        tick_times = np.sort(data["time"].unique())
+        ax.set_xticks(tick_times)
+        #ax.set_xticklabels([f"{x:.1f}" for x in tick_times], rotation=45, ha="right")
+        ax.set_xticklabels(
+            [f"{x:.1f}" for x in tick_times],
+            rotation=45,
+            ha="right",
+            fontsize=22,
+        )
+        ax.set_ylabel( "Mean |CifSHAP(t)|" if absolute_values else "Mean CifSHAP(t)", fontsize=18,)
+
+
+    g.map_dataframe(draw)
+    g.set_titles(col_template="Event {col_name:.0f}",size=20)
+
+    g.add_legend()
+    legend = g._legend
+
+    if legend is not None:
+        legend.set_title("")
+        legend._loc = 6 
+        legend.set_frame_on(False)
+        for txt in legend.texts:
+            clean = txt.get_text().replace("_", " ")
+            txt.set_text(clean)
+            txt.set_fontsize(16)
+
+        for txt in legend.texts:
+            txt.set_fontsize(16)
+
+    legend.set_bbox_to_anchor((0.93, 0.5))
+    g.fig.subplots_adjust(right=0.92)
+
+    plt.show()
+
+    return plot_df, rank'''
+
+def plot_shap_time(
+    shap_files,
+    top_n=10,
+    ci_level=0.95,
+    absolute_values=True,
+    color_map=None,
+    stratify_by=None,
+    test_data_root=None,
+    stratum_labels=None,
+):
+    alpha = 1 - ci_level
+    rows = []
+
+    for fold, fpath in enumerate(shap_files, start=1):
+        obj = np.load(fpath, allow_pickle=True)
+
+        shap_values = obj["shap_values"]
+        times = obj["times_abs"]
+        features = list(obj["feature_names"])
+
+        if stratify_by is None:
+            strata = np.repeat("All", shap_values.shape[0])
+        else:
+            if test_data_root is None:
+                raise ValueError("test_data_root is required when stratify_by is used.")
+
+            test_df = pd.read_parquet(
+                Path(test_data_root) / f"outer_{fold}" / "test.parquet"
+            )
+
+            if stratify_by not in test_df.columns:
+                raise ValueError(f"'{stratify_by}' not found in test data.")
+
+            value_map = dict(
+                zip(
+                    test_df["row_id"].astype(str),
+                    test_df[stratify_by],
+                )
+            )
+
+            ids = obj["te_id"].astype(str)
+            strata = np.array([value_map[i] for i in ids])
+
+        for stratum in pd.unique(strata):
+            idx = np.where(strata == stratum)[0]
+            vals = shap_values[idx]
+
+            if absolute_values:
+                vals = np.abs(vals)
+
+            mean_vals = np.nanmean(vals, axis=0)
+
+            for j, feature in enumerate(features):
+                for k, time in enumerate(times):
+                    rows.append({
+                        "fold": fold,
+                        "stratum": stratum,
+                        "feature": feature,
+                        "time": float(time),
+                        "value": float(mean_vals[j, k]),
+                    })
+
+    df = pd.DataFrame(rows)
+
+    rank = (
+        df.groupby(["fold", "feature"])
+        .apply(
+            lambda x: np.trapezoid(
+                x.sort_values("time")["value"],
+                x=x.sort_values("time")["time"],
+            )
+        )
+        .reset_index(name="integrated")
+        .groupby("feature", as_index=False)["integrated"]
+        .mean()
+    )
+
+    rank["rank_value"] = (
+        rank["integrated"]
+        if absolute_values
+        else rank["integrated"].abs()
+    )
+
+    rank = rank.sort_values("rank_value", ascending=False)
+    keep = rank["feature"].head(top_n).tolist()
+
+    group_cols = (
+        ["stratum", "feature", "time"]
+        if stratify_by is not None
+        else ["feature", "time"]
+    )
+
+    plot_df = (
+        df[df["feature"].isin(keep)]
+        .groupby(group_cols)["value"]
+        .agg(mean="mean", sd="std", n="count")
+        .reset_index()
+    )
+
+    plot_df["se"] = plot_df["sd"] / np.sqrt(plot_df["n"])
+    plot_df["tcrit"] = plot_df["n"].apply(
+        lambda n: stats.t.ppf(1 - alpha / 2, n - 1) if n > 1 else np.nan
+    )
+    plot_df["lower"] = plot_df["mean"] - plot_df["tcrit"] * plot_df["se"]
+    plot_df["upper"] = plot_df["mean"] + plot_df["tcrit"] * plot_df["se"]
+
+    g = sns.FacetGrid(
+        plot_df,
+        col="stratum" if stratify_by is not None else None,
+        hue="feature",
+        height=9,
+        aspect=0.9,
+        sharey=True,
+        palette=color_map,
+    )
+
+    def draw(data, **kwargs):
+        ax = plt.gca()
+        tick_times = np.sort(data["time"].unique())
+
+        for time in tick_times:
+            ax.axvline(
+                time,
+                linestyle="--",
+                color="grey",
+                linewidth=0.8,
+                alpha=0.5,
+            )
+
+        for feature, sub in data.groupby("feature"):
+            sub = sub.sort_values("time")
+            color = None if color_map is None else color_map.get(feature)
+
+            line = ax.plot(
+                sub["time"],
+                sub["mean"],
+                linewidth=2.5,
+                label=feature,
+                color=color,
+            )[0]
+
+            ax.fill_between(
+                sub["time"],
+                sub["lower"],
+                sub["upper"],
+                color=line.get_color(),
+                alpha=0.15,
+            )
+
+        if not absolute_values:
+            ax.axhline(0, linestyle="--", color="black", linewidth=1)
+
+        ax.tick_params(axis="both", labelsize=24)
+        ax.set_xlabel("Time", fontsize=22)
+        ax.set_ylabel(
+            "Mean |CifSHAP(t)|" if absolute_values else "Mean CifSHAP(t)",
+            fontsize=24,
+        )
+        ax.set_xticks(tick_times)
+        ax.set_xticklabels(
+            [f"{x:.1f}" for x in tick_times],
+            rotation=45,
+            ha="right",
+            fontsize=24,
+        )
+
+    g.map_dataframe(draw)
+
+    if stratify_by is not None:
+        if stratum_labels is None and stratify_by == "event":
+            stratum_labels = {
+                0: "Censored",
+                1: "Cause 1",
+                2: "Cause 2",
+            }
+
+        g.set_titles(col_template="{col_name}")
+
+        for ax in g.axes.flat:
+            raw = ax.get_title().strip()
+
+            try:
+                key = int(float(raw))
+            except ValueError:
+                key = raw
+
+            label = (
+                stratum_labels.get(key, raw)
+                if stratum_labels is not None
+                else raw
+            )
+
+            ax.set_title(
+                str(label).replace("_", " "),
+                fontsize=24,
+            )
+    else:
+        for ax in g.axes.flat:
+            ax.set_title("")
+
+    g.add_legend()
+    legend = g._legend
+
+    if legend is not None:
+        legend.set_title("")
+        legend.set_frame_on(False)
+        legend._loc = 6
+        legend.set_bbox_to_anchor((0.93, 0.5))
+
+        for text in legend.texts:
+            text.set_text(text.get_text().replace("_", " "))
+            text.set_fontsize(20)
+
+    g.fig.subplots_adjust(right=0.92, bottom=0.18)
+    plt.show()
+
+    return plot_df, rank
 
 def plot_shap_integrated(
     shap_files,
@@ -1068,7 +1491,7 @@ def plot_shap_integrated(
     ci_level=0.95,
     use_abs=True
 ):
-    zcrit = norm.ppf(1 - (1 - ci_level) / 2)
+    alpha = 1 - ci_level
 
     rows = []
 
@@ -1106,8 +1529,13 @@ def plot_shap_integrated(
     )
 
     summ["se"] = summ["sd"] / np.sqrt(summ["n"])
-    summ["lower"] = summ["mean"] - zcrit * summ["se"]
-    summ["upper"] = summ["mean"] + zcrit * summ["se"]
+
+    summ["tcrit"] = summ["n"].apply(
+        lambda n: stats.t.ppf(1 - alpha / 2, df=n - 1) if n > 1 else np.nan
+    )
+
+    summ["lower"] = summ["mean"] - summ["tcrit"] * summ["se"]
+    summ["upper"] = summ["mean"] + summ["tcrit"] * summ["se"]
 
     if use_abs:
         summ = summ.sort_values("mean", ascending=False)
@@ -1143,3 +1571,173 @@ def plot_shap_integrated(
 
     return summ, df
 
+
+from typing import Optional, Literal
+
+def plot_heatmap_ci(
+    root: Path,
+    rel: str, 
+    datasets: list[str],
+    models: list[str], 
+    *,
+    dataset_label_map: Optional[dict[str, str]] = None,  
+    summary: str = "mean",
+    cause: int = 1,
+    time_mode: str = "common_latest", 
+    normalise_models: bool = True,
+    higher_is_better: bool = False,
+    color_theme: Literal["blue", "orange"] = "blue",
+    title: Optional[str] = None,
+):
+    def norm(s: str) -> str:
+        return str(s).strip().lower()
+
+    models_key = [norm(m) for m in models] if normalise_models else [str(m).strip() for m in models]
+
+    def load_one_dataset(ds: str) -> pd.DataFrame:
+        p = root / ds / rel
+        df = pd.read_parquet(p)
+
+        needed = {"model", "cause", summary, "lwr", "upr"}
+        missing = needed - set(df.columns)
+        if missing:
+            raise ValueError(f"Missing columns in {p}: {missing}. Found: {list(df.columns)}")
+
+        df = df[df["cause"] == cause].copy()
+
+        if normalise_models:
+            df["model"] = df["model"].map(norm)
+        else:
+            df["model"] = df["model"].astype(str).str.strip()
+
+        if df.empty:
+            return pd.DataFrame(index=pd.Index([], name="model"), columns=["value", "lwr", "upr"], dtype=float)
+
+        if "time" not in df.columns:
+            g = df.groupby("model", as_index=True)[[summary, "lwr", "upr"]].mean()
+            g = g.rename(columns={summary: "value"})[["value", "lwr", "upr"]]
+            return g.astype(float)
+
+        g = df.groupby(["model", "time"], as_index=False)[[summary, "lwr", "upr"]].mean()
+
+        if time_mode == "global_latest":
+            t_star = g["time"].max()
+            g = g[g["time"] == t_star]
+        elif time_mode == "per_model_latest":
+            g = g.sort_values(["model", "time"]).groupby("model", as_index=False).tail(1)
+        elif time_mode == "common_latest":
+            t_star = g.groupby("model")["time"].max().min()
+            g = g[g["time"] == t_star]
+        else:
+            raise ValueError("time_mode must be: common_latest | global_latest | per_model_latest")
+
+        g = g.set_index("model").rename(columns={summary: "value"})[["value", "lwr", "upr"]]
+        return g.astype(float)
+
+    def scale_within_dataset(mat: pd.DataFrame) -> pd.DataFrame:
+        # Column-wise min-max scaling
+        scaled = mat.astype(float).copy()
+        for col in scaled.columns:
+            x = scaled[col]
+            mn, mx = x.min(skipna=True), x.max(skipna=True)
+            if pd.isna(mn) or pd.isna(mx) or mx == mn:
+                scaled[col] = 0.5
+            else:
+                if higher_is_better:
+                    scaled[col] = (mx - x) / (mx - mn)   
+                else:
+                    scaled[col] = (x - mn) / (mx - mn) 
+        return scaled
+
+    
+    V, L, U = {}, {}, {}
+    for ds in datasets:
+        g = load_one_dataset(ds).reindex(models_key) 
+        V[ds] = g["value"]
+        L[ds] = g["lwr"]
+        U[ds] = g["upr"]
+
+    val = pd.concat(V, axis=1).reindex(index=models_key, columns=datasets)
+    lo  = pd.concat(L, axis=1).reindex(index=models_key, columns=datasets)
+    up  = pd.concat(U, axis=1).reindex(index=models_key, columns=datasets)
+
+    # fix model names
+    val.index = models
+    lo.index = models
+    up.index = models
+
+    dataset_label_map = dataset_label_map or {}
+    display_cols = [dataset_label_map.get(ds, ds) for ds in datasets]
+    val.columns = display_cols
+    lo.columns = display_cols
+    up.columns = display_cols
+
+    val.index.name = lo.index.name = up.index.name = "Model"
+    val.columns.name = lo.columns.name = up.columns.name = "Dataset"
+
+   # Display only the point estimates
+    def fmt(v, l, u):
+        if pd.isna(v) or pd.isna(l) or pd.isna(u):
+            return ""
+        return f"{v:.3f}\n({l:.3f}, {u:.3f})"
+
+    annot = pd.DataFrame(
+        np.vectorize(fmt)(
+            val.to_numpy(),
+            lo.to_numpy(),
+            up.to_numpy()
+        ),
+        index=val.index,
+        columns=val.columns,
+    )
+
+    color = scale_within_dataset(val)
+
+    cmap_map = {
+        "blue": "Blues",
+        "orange": "Oranges",
+    }
+    cmap = cmap_map[color_theme]
+
+    fig, ax = plt.subplots(
+        figsize=(
+            max(7, 1.6 * val.shape[1] + 2),
+            max(4, 0.6 * val.shape[0] + 2),
+        )
+    )
+
+    hm = sns.heatmap(
+        color,
+        annot=annot,
+        fmt="",
+        cmap=cmap,
+        vmin=0.0,
+        vmax=1.0,
+        linewidths=0.5,
+        linecolor="white",
+        cbar_kws={
+            "label": "Within-dataset scaled (lighter=better, darker=worse)"
+        },
+        annot_kws={
+            "size": 12,
+            "weight": "bold",
+        },
+        ax=ax,
+    )
+
+    cbar = hm.collections[0].colorbar
+    cbar.set_ticks([])
+    cbar.ax.tick_params(length=0)
+
+    ax.set_xlabel("Dataset", fontsize=12)
+    ax.set_ylabel("Model", fontsize=12)
+
+    ax.tick_params(axis="x", labelsize=12)
+    ax.tick_params(axis="y", labelsize=12)
+
+    if title is not None:
+        ax.set_title(title, fontsize=13)
+
+    fig.tight_layout()
+    plt.show()
+    return fig, ax
