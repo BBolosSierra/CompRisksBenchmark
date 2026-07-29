@@ -483,7 +483,9 @@ def _export_cifshap_t(
     meta,
 ):
     np.savez_compressed(
-        out_dir / f"cifshap_t_{cause_of_interest}.npz",
+        # used for the constrains check
+        #out_dir / f"cifshap_t_{cause_of_interest}.npz",
+        out_dir / "cifshap_t.npz",
         shap_values=np.asarray(shap_values, dtype=np.float32), 
         expected_values=np.asarray(expected_values, dtype=np.float32), 
         shap_values_all_imp = np.asarray(shap_values_all_imp, dtype=np.float32),
@@ -505,7 +507,10 @@ def _export_cifshap_t(
         "integrated_importance": integrated.tolist(),
         "meta": meta,
     }
-    (out_dir / f"cifshap_t_summary_{cause_of_interest}.json").write_text(json.dumps(payload, indent=2))
+    # used for the constrains check
+    #(out_dir / f"cifshap_t_summary_{cause_of_interest}.json").write_text(json.dumps(payload, indent=2))
+    (out_dir / "cifshap_t_summary.json").write_text(json.dumps(payload, indent=2))
+
 
 ############# Related with metrics
 
