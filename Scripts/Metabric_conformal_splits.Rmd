@@ -99,7 +99,7 @@ nested_cv_from_bench(
 ```
 ```{r}
 nested_cv_from_bench(
-  out_dir   = "../BenchResults/METABRIC",
+  out_dir   = "../BenchResults/METABRIC_conformal",
   model_key = "FGR",
   grid      = NULL,
   seed      = 123
@@ -114,7 +114,7 @@ grid_list <- list(
 )
 
 nested_cv_from_bench(
-  out_dir   = "../BenchResults/METABRIC",
+  out_dir   = "../BenchResults/METABRIC_conformal",
   model_key = "FGRP",
   grid      = grid_list,
   seed      = 123
@@ -128,10 +128,11 @@ grid_list <- list(
 )
 
 nested_cv_from_bench(
-  out_dir   = "../BenchResults/METABRIC",
+  out_dir   = "../BenchResults/METABRIC_conformal",
   model_key = "RSF",
   grid      = grid_list,
   seed      = 123, 
 )
 ```
 
+... to be continued 
