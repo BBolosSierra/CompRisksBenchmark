@@ -846,7 +846,7 @@ CalibrationPlot <- function(model_name=NULL,
           y = "Observed proportions (pseudo-values)",
           title = paste0(
             new_model_name, " - Calibration for cause ", cause,
-            " at time ", round(eval_time, 1), " months"
+            " at time ", round(eval_time, 1)
             #, e_txt
           )
         ) +
