@@ -1,0 +1,320 @@
+---
+title: "Untitled"
+output: html_document
+date: "2026-03-11"
+---
+
+
+
+```{r}
+library(Hmisc)
+library(prodlim)
+library(survival)
+library(purrr)
+library(tibble)
+library(data.table)
+library(ggplot2)
+library(pseudo)
+library(arrow)
+```
+
+```{r}
+source("../R/utils.R")
+source("../R/registry.R")
+source("../R/model_FGR.R")
+source("../R/model_FGRP.R")
+source("../R/model_RSF.R")
+source("../R/model_csCPH.R")
+source("../R/nested_cv.R")
+source("../R/metrics.R")
+```
+
+```{r cars}
+df <- read.csv("../Datasets/seer_clean_50k.csv")
+
+colnames(df) <- c(
+  "Patient.ID", "Age", "Race", "Laterality", "Stage", "Tumor.Size",
+  "Regional.Nodes", "Survival.Months", "Number.Malignant.Tumours",
+  "Income", "Rural.Urban", "PR.Status", "ER.Status", "Surgery",
+  "Marital.Status", "CR_Status"
+)
+
+int_cols <- c(
+  "Patient.ID", "Tumor.Size", "Regional.Nodes", "Survival.Months",
+  "Number.Malignant.Tumours", "Income", "CR_Status"
+)
+
+factor_cols <- setdiff(names(df), int_cols)
+
+df[factor_cols] <- lapply(df[factor_cols], factor)
+```
+
+```{r}
+factor_cols
+```
+
+```{r}
+df
+```
+
+```{r}
+table(df$CR_Status) * 100 / nrow(df)
+```
+
+```{r}
+colnames(df)
+```
+
+```{r}
+tmax = max(df$Survival.Months)
+tmin = min(df$Survival.Months)
+# generate sequence
+times <- seq(tmin, tmax, 20)
+# removing the last time to avoid issues when evaluating in particular folds
+times <- times[seq_len(length(times))[-length(times)]]
+
+length(times)
+
+```
+
+```{r, echo=FALSE}
+create_nested_splits(
+ df          = df,
+ time_col    = "Survival.Months",
+ event_col   = "CR_Status",
+ id_col      = "Patient.ID",
+ out_dir     = "../BenchResults/SEER_50",
+ outer_folds = 5,
+ inner_folds = 3,
+ seed        = 123,
+ times       = times
+)
+
+
+```
+
+Run the cause-specific COXPH
+
+```{r}
+mdl <- get_cr_model("csCPH")
+
+mdl$info()
+```
+
+```{r}
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/SEER_50",
+  model_key = "csCPH",
+  grid      = NULL,
+  seed      = 123
+)
+```
+```{r}
+mdl <- get_cr_model("csCPH")
+args(mdl$predict_cif)
+```
+
+
+```{r}
+runtime_single_fold(
+  out_dir   = "../BenchResults/SEER_50",
+  model_key = "csCPH",
+  outer_fold = 1,
+  seed = 123
+)
+```
+
+```{r}
+mdl <- get_cr_model("FGR")
+
+mdl$info()
+```
+
+```{r}
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/SEER_50",
+  model_key = "FGR",
+  grid      = NULL,
+  seed      = 123
+)
+```
+
+
+```{r}
+lambda_seq <- exp(seq(log(1), log(1e-4), length.out = 30)) 
+
+grid_list <- list(
+  lambda_seq = lambda_seq,
+  penalty = "RIDGE"
+)
+
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/SEER_50",
+  model_key = "FGRP",
+  grid      = grid_list,
+  seed      = 123
+)
+```
+
+
+```{r}
+grid_list <- list(
+  ntree     = c(300, 600),
+  nodesize  = c(5, 15),
+  splitrule = "logrankCR"
+)
+```
+
+```{r}
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/SEER_50",
+  model_key = "RSF",
+  grid      = grid_list,
+  seed      = 123
+)
+```
+
+here it breaks due to size, so we continue on HPC.
+
+
+```{r}
+# coming from eddie HPC
+results <- readRDS("../BenchResults/SEER_50/results.rds")
+```
+```{r}
+plotUtility <- ClinicalUtility(
+  data      = results$all_test_folds,
+  outcome   = "event",
+  ttoutcome = "time",
+  predictors = results$predictor_cols,
+  timepoint = 60,
+  cmprsk    = TRUE
+)
+
+print(plotUtility)
+
+
+```
+
+
+
+```{r}
+res <- results$res
+tab <- summarize_out_of_sample(res, num_causes = 2, times)
+
+agg <- aggregate_out_of_sample(tab, metrics = c("bs","ibs","auc","cidx_pec","cidx_survM","ICI","E50","E90","RSB", "Emax"))
+
+plot_out_of_sample(agg, metrics = c("bs", "ibs", "auc", "cidx_pec", "cidx_survM", "ICI", "E50", "E90", "Emax", "RSB"),
+                   cause = 1, plot_tau = TRUE, 
+                   ylimits = list(ICI = c(0, 0.25)))
+
+
+model_cols <- list(
+  csCPH   = "#F8766D",
+  DeepHit = "#B79F00",
+  DeSurv  = "#00BA38",
+  FGR     = "#00BFC4",
+  FGRP    = "#619CFF",
+  RSF     = "#F564E3"
+)
+```
+```{r}
+print(results$oes)
+
+oes <- results$oes  
+
+oe_df <- do.call(rbind, lapply(names(oes), function(nm) {
+  x <- oes[[nm]]
+
+  data.frame(
+    key   = nm,
+    cause = as.integer(sub(".*cause([0-9]+).*", "\\1", nm)),
+    time  = as.numeric(sub(".*_t([0-9.]+)$", "\\1", nm)),
+    model = sub("^cif_cause[0-9]+_(.*)_t[0-9.]+$", "\\1", nm),
+    OE    = as.numeric(x["OE"]),
+    lower = as.numeric(x["lower"]),
+    upper = as.numeric(x["upper"]),
+    row.names = NULL
+  )
+}))
+
+df <- subset(oe_df, cause == 1 & abs(time - 60) < 1e-8)
+
+ggplot(df, aes(x = reorder(model, OE), y = OE)) +
+  geom_hline(yintercept = 1, linetype = 2, color = "grey50") +
+  geom_errorbar(aes(ymin = lower, ymax = upper), width = 0.15, linewidth = 0.5) +
+  geom_point(size = 2) +
+  coord_flip() +
+  theme_minimal(base_size = 14) +
+  labs(x = NULL, y = "O/E (95% CI)")
+
+```
+
+
+```{r}
+a <- agg[["bs"]]
+a_long <- cbind(
+  a[c("model", "cause", "time")],
+  as.data.frame(a$x)
+)
+
+a_long[(a_long["time"] == 60 & a_long["cause"] == 1),]
+```
+
+
+```{r}
+b <- agg$ibs
+b_long <- cbind(
+  b[c("model", "cause", "time")],
+  as.data.frame(b$x)
+)
+
+b_long[(b_long["time"] == tail(times, 1) & b_long["cause"] == 1),]
+
+b_long <- b_long[(b_long["time"] == tail(times, 1) & b_long["cause"] == 1),]
+
+```
+
+```{r}
+tab <- summarize_out_of_sample(results$res_rmlt, num_causes = 2, times = max(times))
+
+agg <- aggregate_out_of_sample(tab, metrics = c("cidx_pec"))
+
+plot_out_of_sample(agg, metrics = c("cidx_pec"),
+                   cause = 1, plot_tau = TRUE)
+```
+```{r}
+```
+
+
+```{r}
+a <- agg[["cidx_pec"]]
+a_long <- cbind(
+  a[c("model", "cause", "time")],
+  as.data.frame(a$x)
+)
+
+a_long[a_long["cause"] == 1,]
+
+a_long <- a_long[a_long["cause"] == 1,]
+```
+```{r}
+data_root = "../BenchResults/"
+dataset = "SEER_50"
+out_dir <- file.path(data_root, dataset)
+```
+
+
+```{r}
+out_dir <- file.path(data_root, dataset, "AggregateMetrics")
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+# save IBS
+out_path <- file.path(out_dir, "agg_ibs.parquet")
+write_parquet(b_long, out_path)
+
+# save RMST cindex
+out_path <- file.path(out_dir, "agg_cidx_pec.parquet")
+write_parquet(a_long, out_path)
+```
+
