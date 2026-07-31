@@ -15,6 +15,8 @@ import matplotlib.pyplot as plt
 import re 
 from classes import ODESurvMultiple
 from scipy.stats import norm
+from sklearn.model_selection import StratifiedKFold
+from scipy import stats
 
 # deephit implementations of metrics
 from metrics import c_index, weighted_c_index, CensoringProb
@@ -1018,260 +1020,6 @@ def plot_out_of_sample(agg, metric="cidx", cause=None):
     plt.show()
 
 
-'''def plot_shap_time(
-    shap_files,
-    top_n=10,
-    ci_level=0.95,
-    absolute_values=True,
-    color_map=None
-):
-    zcrit = norm.ppf(1 - (1 - ci_level) / 2)
-
-    rows = []
-
-    for fold_idx, fpath in enumerate(shap_files, start=1):
-        obj = np.load(fpath, allow_pickle=True)
-
-        shap_values = obj["shap_values"]
-        times = obj["times_abs"]
-        feature_names = list(obj["feature_names"])
-
-        if absolute_values:
-            mean_vals = np.mean(np.abs(shap_values), axis=0)
-        else:
-            mean_vals = np.mean(shap_values, axis=0)
-
-        for j, feat in enumerate(feature_names):
-            for t_idx, t in enumerate(times):
-                rows.append({
-                    "fold": fold_idx,
-                    "feature": feat,
-                    "time": float(t),
-                    "value": float(mean_vals[j, t_idx])
-                })
-
-    df = pd.DataFrame(rows)
-
-    # rank features by integrated value
-    rank_rows = []
-    for (fold, feat), g in df.sort_values(["fold", "feature", "time"]).groupby(["fold", "feature"]):
-        vals = g["value"].values
-        tt = g["time"].values
-        integ = vals[0] if len(vals) == 1 else np.trapezoid(vals, x=tt)
-        rank_rows.append({"fold": fold, "feature": feat, "integrated": integ})
-
-    rank_df = pd.DataFrame(rank_rows)
-
-    rank = rank_df.groupby("feature")["integrated"].mean().reset_index()
-
-    if absolute_values:
-        rank = rank.sort_values("integrated", ascending=False)
-    else:
-        rank["abs"] = np.abs(rank["integrated"])
-        rank = rank.sort_values("abs", ascending=False)
-
-    keep = rank["feature"].head(top_n).tolist()
-
-    plot_df = (
-        df[df["feature"].isin(keep)]
-        .groupby(["feature", "time"])
-        .agg(
-            mean=("value", "mean"),
-            sd=("value", lambda x: np.std(x, ddof=1)),
-            n=("value", "size")
-        )
-        .reset_index()
-    )
-
-    plot_df["se"] = plot_df["sd"] / np.sqrt(plot_df["n"])
-    plot_df["lower"] = plot_df["mean"] - zcrit * plot_df["se"]
-    plot_df["upper"] = plot_df["mean"] + zcrit * plot_df["se"]
-
-    plt.figure(figsize=(10, 6))
-
-    for feat in keep:
-        sub = plot_df[plot_df["feature"] == feat].sort_values("time")
-        col = None if color_map is None else color_map.get(feat)
-
-        line = plt.plot(sub["time"], sub["mean"], label=feat, color=col)[0]
-        fill_col = line.get_color()  # ensures CI uses the actual line color
-        plt.fill_between(sub["time"], sub["lower"], sub["upper"], alpha=0.15, color=fill_col)
-
-    if not absolute_values:
-        plt.axhline(0, linestyle="--")
-
-    plt.xlabel("Time")
-    plt.ylabel("Mean |SHAP|" if absolute_values else "Mean SHAP")
-    plt.title("SHAP across time")
-    plt.legend(bbox_to_anchor=(1.02, 1), loc="upper left", fontsize=8)
-    plt.tight_layout()
-    plt.show()
-
-    return plot_df, rank'''
-
-from scipy import stats
-
-### with stratification
-'''def plot_shap_time(
-    shap_files,
-    top_n=10,
-    ci_level=0.95,
-    absolute_values=True,
-    color_map=None,
-    stratify=False,
-    test_data_root=None,
-):
-    alpha = 1 - ci_level
-    rows = []
-
-    for fold, fpath in enumerate(shap_files, start=1):
-        obj = np.load(fpath, allow_pickle=True)
-
-        shap_values = obj["shap_values"] 
-        times = obj["times_abs"]
-        features = list(obj["feature_names"])
-
-        if stratify:
-            test_df = pd.read_parquet(Path(test_data_root) / f"outer_{fold}" / "test.parquet")
-            event_map = dict(zip(test_df["row_id"].astype(str), test_df["event"]))
-            ids = obj["te_id"].astype(str)
-            strata = np.array([event_map[i] for i in ids])
-        else:
-            strata = np.repeat("all", shap_values.shape[0])
-
-        for ev in np.unique(strata):
-            idx = np.where(strata == ev)[0]
-            vals = shap_values[idx]
-
-            vals = np.abs(vals) if absolute_values else vals
-            mean_vals = vals.mean(axis=0) 
-
-            for j, feat in enumerate(features):
-                for k, t in enumerate(times):
-                    rows.append({
-                        "fold": fold,
-                        "event": ev,
-                        "feature": feat,
-                        "time": float(t),
-                        "value": float(mean_vals[j, k]),
-                    })
-
-    df = pd.DataFrame(rows)
-
-    rank = (
-        df.groupby(["fold", "feature"])
-        .apply(lambda g: np.trapezoid(g.sort_values("time")["value"],
-                                      x=g.sort_values("time")["time"]))
-        .reset_index(name="integrated")
-    )
-
-    rank = (
-        rank.groupby("feature")["integrated"]
-        .mean()
-        .reset_index()
-    )
-
-    rank["rank_value"] = rank["integrated"].abs() if not absolute_values else rank["integrated"]
-    rank = rank.sort_values("rank_value", ascending=False)
-
-    keep = rank["feature"].head(top_n).tolist()
-
-    group_cols = ["event", "feature", "time"] if stratify else ["feature", "time"]
-
-    plot_df = (
-        df[df["feature"].isin(keep)]
-        .groupby(group_cols)["value"]
-        .agg(["mean", "std", "count"])
-        .reset_index()
-        .rename(columns={"std": "sd", "count": "n"})
-    )
-
-    plot_df["se"] = plot_df["sd"] / np.sqrt(plot_df["n"])
-
-    plot_df["tcrit"] = plot_df["n"].apply(
-        lambda n: stats.t.ppf(1 - alpha / 2, df=n - 1) if n > 1 else np.nan
-    )
-
-    plot_df["lower"] = plot_df["mean"] - plot_df["tcrit"] * plot_df["se"]
-    plot_df["upper"] = plot_df["mean"] + plot_df["tcrit"] * plot_df["se"]
-
-    g = sns.FacetGrid(
-        plot_df,
-        col="event" if stratify else None,
-        hue="feature",
-        height=9,
-        aspect=0.9,
-        sharey=True,
-        palette=color_map,
-    )
-
-    def draw(data, **kwargs):
-        ax = plt.gca()
-
-        for tt in data["time"].unique():
-            ax.axvline(
-                x=tt,
-                linestyle="--",
-                color="grey",
-                linewidth=0.8,
-                alpha=0.5
-            )
-
-        for feat, sub in data.groupby("feature"):
-            sub = sub.sort_values("time")
-            col = None if color_map is None else color_map.get(feat)
-            line = ax.plot(sub["time"], sub["mean"], linewidth=2.5, label=feat, color=col)[0]
-
-            ax.fill_between(
-                sub["time"],
-                sub["lower"],
-                sub["upper"],
-                alpha=0.15,
-                color=line.get_color(),
-            )
-
-        if not absolute_values:
-            ax.axhline(0, linestyle="--", color="black", linewidth=1,)
-
-        ax.tick_params(axis="both", labelsize=22)
-        ax.set_xlabel("Time",fontsize=19)
-        tick_times = np.sort(data["time"].unique())
-        ax.set_xticks(tick_times)
-        #ax.set_xticklabels([f"{x:.1f}" for x in tick_times], rotation=45, ha="right")
-        ax.set_xticklabels(
-            [f"{x:.1f}" for x in tick_times],
-            rotation=45,
-            ha="right",
-            fontsize=22,
-        )
-        ax.set_ylabel( "Mean |CifSHAP(t)|" if absolute_values else "Mean CifSHAP(t)", fontsize=18,)
-
-
-    g.map_dataframe(draw)
-    g.set_titles(col_template="Event {col_name:.0f}",size=20)
-
-    g.add_legend()
-    legend = g._legend
-
-    if legend is not None:
-        legend.set_title("")
-        legend._loc = 6 
-        legend.set_frame_on(False)
-        for txt in legend.texts:
-            clean = txt.get_text().replace("_", " ")
-            txt.set_text(clean)
-            txt.set_fontsize(16)
-
-        for txt in legend.texts:
-            txt.set_fontsize(16)
-
-    legend.set_bbox_to_anchor((0.93, 0.5))
-    g.fig.subplots_adjust(right=0.92)
-
-    plt.show()
-
-    return plot_df, rank'''
-
 def plot_shap_time(
     shap_files,
     top_n=10,
@@ -1746,3 +1494,116 @@ def plot_heatmap_ci(
     fig.tight_layout()
     plt.show()
     return fig, ax
+
+
+##### For creating the datasets in python (on testing...)
+#### However for the paper we have used the datasets splited in R
+
+def prepare_data(df, time_col, event_col):
+    df = df.rename(columns={time_col: "time", event_col: "event"}).copy()
+    df["event"] = pd.to_numeric(df["event"])
+
+    if df["time"].min(skipna=True) == 0:
+        df["time"] += 0.01
+
+    return df.sort_values("time").reset_index(drop=True)
+
+
+def infer_data_types(df, feature_cols):
+    def dtype(x):
+        if pd.api.types.is_bool_dtype(x):
+            return "logical"
+        if isinstance(x.dtype, pd.CategoricalDtype):
+            return "factor"
+        if pd.api.types.is_integer_dtype(x):
+            return "integer"
+        if pd.api.types.is_numeric_dtype(x):
+            return "numeric"
+        return "character"
+
+    core_cols = ["time", "event", "row_id"]
+    types = {"time": "numeric", "event": "integer", "row_id": "character"}
+    types.update({col: dtype(df[col]) for col in feature_cols})
+
+    return {
+        "version": 1,
+        "core_cols": core_cols,
+        "feature_cols": feature_cols,
+        "types": types,
+    }
+
+
+def create_nested_splits(
+    df,
+    time_col,
+    event_col,
+    out_dir,
+    times,
+    id_col=None,
+    outer_folds=5,
+    inner_folds=3,
+    seed=123,
+):
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    df = prepare_data(df, time_col, event_col)
+
+    if id_col is None:
+        df["row_id"] = np.arange(1, len(df) + 1).astype(str)
+    else:
+        df["row_id"] = df.pop(id_col).astype(str)
+
+    core_cols = ["time", "event", "row_id"]
+    feature_cols = [col for col in df.columns if col not in core_cols]
+    output_cols = ["time", "event", *feature_cols, "row_id"]
+
+    files = {
+        "data_types.json": infer_data_types(df, feature_cols),
+        "manifest.json": {
+            "version": 1,
+            "outer_folds": outer_folds,
+            "inner_folds": inner_folds,
+            "features": feature_cols,
+            "time_col": "time",
+            "event_col": "event",
+            "row_id": "row_id",
+        },
+        "times.json": list(times),
+    }
+
+    for name, payload in files.items():
+        (out_dir / name).write_text(json.dumps(payload, indent=2))
+
+    outer_cv = StratifiedKFold(outer_folds, shuffle=True, random_state=seed)
+
+    for v, (train_idx, test_idx) in enumerate(
+        outer_cv.split(df, df["event"]), start=1
+    ):
+        train = df.iloc[train_idx].reset_index(drop=True)
+        test = df.iloc[test_idx].reset_index(drop=True)
+
+        outer_dir = out_dir / f"outer_{v}"
+        outer_dir.mkdir(parents=True, exist_ok=True)
+
+        train[output_cols].to_parquet(outer_dir / "train.parquet", index=False)
+        test[output_cols].to_parquet(outer_dir / "test.parquet", index=False)
+
+        inner_cv = StratifiedKFold(
+            inner_folds,
+            shuffle=True,
+            random_state=seed + v,
+        )
+
+        for j, (inner_train_idx, val_idx) in enumerate(
+            inner_cv.split(train, train["event"]), start=1
+        ):
+            fold_dir = outer_dir / "inner" / f"fold_{j}"
+            fold_dir.mkdir(parents=True, exist_ok=True)
+
+            payload = {
+                "train_row_id": train.iloc[inner_train_idx]["row_id"].tolist(),
+                "val_row_id": train.iloc[val_idx]["row_id"].tolist(),
+            }
+
+            (fold_dir / "indices.json").write_text(json.dumps(payload))
