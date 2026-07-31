@@ -30,9 +30,7 @@ register_cr_model(
     nodesize  <- if (!is.null(args$nodesize)) args$nodesize else NULL
     # Split rule "logrankCR" (default): Gray's test-based weighted log-rank splitting.
     splitrule <- if (!is.null(args$splitrule)) args$splitrule else "logrankCR"
-    # time constrain, shall we use times here? or later?
-    #ntime     <- if (!is.null(args$ntime)) args$ntime else 150
-    
+
     dots <- list(...)
     na.action <- if (!is.null(dots$na.action)) dots$na.action else "na.impute"
     nimpute   <- if (!is.null(dots$nimpute)) dots$nimpute else 1
@@ -41,11 +39,6 @@ register_cr_model(
     covars <- setdiff(names(dat), c("time","event"))
     f_full <- stats::reformulate(covars, response = NULL)
     f_full <- update(f_full, Surv(time, event) ~ .)
-    #browser()
-    
-    # These do not work... since they are not yet linked to predict_cif
-    #na.action     <- if (!is.null(args$na.action)) args$na.action else "na.impute"
-    #nimpute       <- if (!is.null(args$nimpute)) args$nimpute  else 1
 
     fits <- randomForestSRC::rfsrc(formula = f_full, 
                           data       = dat,
@@ -68,6 +61,11 @@ register_cr_model(
     
     x_new <- as.data.frame(x_new)
     times <- as.numeric(times)
+    
+    if (na.action == "na.omit") {
+      keep <- stats::complete.cases(x_new)
+      x_new <- x_new[keep, , drop = FALSE]
+    }
     # get preedictions
     pr <- randomForestSRC::predict.rfsrc(fit_obj$fits, newdata = x_new,  na.action = na.action)
     train_t <- pr$time.interest

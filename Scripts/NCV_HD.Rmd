@@ -68,6 +68,9 @@ hd$X1 <- as.integer(hd$X1)
 hd
 ```
 
+```{r}
+table(hd$clinstg)
+```
 
 ```{r}
 table(hd$status) * 100 / nrow(hd)
@@ -96,9 +99,6 @@ train1 <- as.data.frame(arrow::read_parquet("../BenchResults/HD/outer_1/train.pa
 test1  <- as.data.frame(arrow::read_parquet("../BenchResults/HD/outer_1/test.parquet"))
 ```
 
-```{r}
-train1
-```
 
 Run the cause-specific COXPH
 
@@ -113,34 +113,10 @@ nested_cv_from_bench(
   out_dir   = "../BenchResults/HD",
   model_key = "csCPH",
   grid      = NULL,
-  seed      = 123
+  seed      = 123,
 )
 ```
 
-
-
-```{r}
-
-```
-
-
-
-```{r}
-
-shap_fold1_cause1 <- run_cifshap(
-  out_dir      = "../BenchResults/HD",
-  model_key    = "RSF",
-  fold         = 1,
-  cause        = 1,
-  outer_data   = outer_folds[[1]],
-  feature_cols = feature_cols,
-  times        = c(6.003, 15.003, 24.003),
-  bg_size      = 50,
-  n_explain    = 25,
-  nsamples     = 100,
-  seed         = 123
-)
-```
 
 Run the Fine and grey model 
 
@@ -179,7 +155,8 @@ nested_cv_from_bench(
   out_dir   = "../BenchResults/HD",
   model_key = "FGRP",
   grid      = grid_list,
-  seed      = 123
+  seed      = 123,
+  cause_of_interest = 1
 )
 ```
 
@@ -205,143 +182,135 @@ nested_cv_from_bench(
   model_key = "RSF",
   grid      = grid_list,
   seed      = 123,
+  cause_of_interest = 1
 )
 ```
 
 ```{r}
+times_red = times[seq(1, length(times), by = 2)]
+
+nested_posthoc_interpretability(
+  out_dir = "../BenchResults/HD",
+  model_key = "FGRP",
+  do_importance = TRUE,
+  do_coefficients = TRUE,
+  do_cifshap_t = TRUE,
+  cause = 1,
+  cifshap_times = times_red,
+  cifshap_bg_size = 130,
+  cifshap_n_explain = 50,
+  cifshap_nsamples = 100,
+  seed = 123
+)
+nested_posthoc_interpretability(
+  out_dir = "../BenchResults/HD",
+  model_key = "FGR",
+  do_importance = TRUE,
+  do_coefficients = TRUE,
+  do_cifshap_t = TRUE,
+  cause = 1,
+  cifshap_times = times_red,
+  cifshap_bg_size = 130,
+  cifshap_n_explain = 50,
+  cifshap_nsamples = 100,
+  seed = 123
+)
+nested_posthoc_interpretability(
+  out_dir = "../BenchResults/HD",
+  model_key = "csCPH",
+  do_importance = TRUE,
+  do_coefficients = TRUE,
+  do_cifshap_t = TRUE,
+  cause = 1,
+  cifshap_times = times_red,
+  cifshap_bg_size = 130,
+  cifshap_n_explain = 50,
+  cifshap_nsamples = 100,
+  seed = 123
+)
 nested_posthoc_interpretability(
   out_dir = "../BenchResults/HD",
   model_key = "RSF",
   do_importance = TRUE,
+  do_coefficients = TRUE,
   do_cifshap_t = TRUE,
   cause = 1,
-  cifshap_times = times,
-  cifshap_bg_size = 50,
-  cifshap_n_explain = 25,
+  cifshap_times = times_red,
+  cifshap_bg_size = 130,
+  cifshap_n_explain = 50,
   cifshap_nsamples = 100,
   seed = 123
 )
+
 ```
 
 
 
-
-```{r}
-plot_best_shap_cause <- function(
-  shap_file,
-  top_n = 10,
-  pooled = TRUE
-) {
-  shap_list <- readRDS(shap_file)
-
-  if (!is.list(shap_list) || length(shap_list) == 0) {
-    stop("shap_file does not contain a non-empty SHAP list.")
-  }
-
-  # keep only non-null entries
-  shap_list <- Filter(Negate(is.null), shap_list)
-  if (length(shap_list) == 0) {
-    stop("All SHAP entries are NULL.")
-  }
-
-  # assume same feature names / times across imputations
-  feature_names <- shap_list[[1]]$feature_names
-  times <- as.numeric(shap_list[[1]]$times)
-
-  # stack shap arrays across imputations
-  # each shap_values: n_explain x p x T
-  arrs <- lapply(shap_list, function(z) z$shap_values)
-
-  # basic checks
-  dims0 <- dim(arrs[[1]])
-  ok <- vapply(arrs, function(a) identical(dim(a), dims0), logical(1))
-  if (!all(ok)) {
-    stop("SHAP arrays do not all have the same dimensions across imputations.")
-  }
-
-  # pool by mean across imputations if requested
-  if (pooled) {
-    shap_arr <- array(
-      unlist(arrs),
-      dim = c(dims0[1], dims0[2], dims0[3], length(arrs))
-    )
-    shap_vals <- apply(shap_arr, c(1, 2, 3), mean, na.rm = TRUE)
-  } else {
-    shap_vals <- arrs[[1]]
-  }
-
-  # mean absolute SHAP over individuals: p x T
-  mean_abs <- apply(abs(shap_vals), c(2, 3), mean, na.rm = TRUE)
-
-  # make sure matrix shape is preserved if T=1
-  if (is.null(dim(mean_abs))) {
-    mean_abs <- matrix(mean_abs, ncol = 1)
-  }
-
-  rownames(mean_abs) <- feature_names
-  colnames(mean_abs) <- as.character(times)
-
-  # integrated importance if multiple times, otherwise just the single-time mean abs SHAP
-  if (length(times) > 1) {
-    integrated <- apply(mean_abs, 1, function(z) {
-      sum(diff(times) * (head(z, -1) + tail(z, -1)) / 2)
-    })
-  } else {
-    integrated <- mean_abs[, 1]
-  }
-
-  ord <- order(integrated, decreasing = TRUE)
-  keep <- ord[seq_len(min(top_n, length(ord)))]
-
-  mean_abs_top <- mean_abs[keep, , drop = FALSE]
-  integrated_top <- integrated[keep]
-
-  if (length(times) > 1) {
-    matplot(
-      x = times,
-      y = t(mean_abs_top),
-      type = "l",
-      lty = 1,
-      lwd = 2,
-      xlab = "Time",
-      ylab = "Mean |SHAP|",
-      main = "SHAP across time"
-    )
-    legend(
-      "topright",
-      legend = rownames(mean_abs_top),
-      col = seq_len(nrow(mean_abs_top)),
-      lty = 1,
-      lwd = 2,
-      cex = 0.8
-    )
-  } else {
-    op <- par(mar = c(5, 10, 4, 2))
-    barplot(
-      rev(integrated_top),
-      horiz = TRUE,
-      las = 1,
-      names.arg = rev(names(integrated_top)),
-      xlab = "Mean |SHAP|",
-      main = paste0("SHAP at time = ", times[1])
-    )
-    par(op)
-  }
-
-  invisible(list(
-    shap_values = shap_vals,
-    mean_abs = mean_abs,
-    integrated = integrated
-  ))
-}
-
-plot_best_shap_cause(
-  shap_file = "../BenchResults/HD/RSF/outer_1/best_shap_cause_1.rds",
-  top_n = 10
-)
-```
 ```{r}
 plot_importance(
+  out_root = "../BenchResults",
+  dataset  = "HD",
+  model    = "FGRP",
+  outer_folds = 5,
+  cause = 1,
+  top = 10,
+  pool_imputations = "mean",
+  pool_folds = "median",
+)
+plot_importance(
+  out_root = "../BenchResults",
+  dataset  = "HD",
+  model    = "FGR",
+  outer_folds = 5,
+  cause = 1,
+  top = 10,
+  pool_imputations = "mean",
+  pool_folds = "median",
+)
+# plot_importance(
+#   out_root = "../BenchResults",
+#   dataset  = "HD",
+#   model    = "RSF",
+#   outer_folds = 5,
+#   cause = 1,
+#   top = 10,
+#   pool_imputations = "mean",
+#   pool_folds = "median",
+# )
+plot_importance(
+  out_root = "../BenchResults",
+  dataset  = "HD",
+  model    = "csCPH",
+  outer_folds = 5,
+  cause = 1,
+  top = 10,
+  pool_imputations = "mean",
+  pool_folds = "median",
+)
+```
+
+```{r}
+plot_coefficients(
+  out_root = "../BenchResults",
+  dataset  = "HD",
+  model    = "FGRP",
+  outer_folds = 5,
+  cause = 1,
+  top = 10,
+  pool_imputations = "mean",
+  pool_folds = "median",
+)
+plot_coefficients(
+  out_root = "../BenchResults",
+  dataset  = "HD",
+  model    = "FGR",
+  outer_folds = 5,
+  cause = 1,
+  top = 10,
+  pool_imputations = "mean",
+  pool_folds = "median",
+)
+plot_coefficients(
   out_root = "../BenchResults",
   dataset  = "HD",
   model    = "RSF",
@@ -351,7 +320,79 @@ plot_importance(
   pool_imputations = "mean",
   pool_folds = "median",
 )
+plot_coefficients(
+  out_root = "../BenchResults",
+  dataset  = "HD",
+  model    = "csCPH",
+  outer_folds = 5,
+  cause = 1,
+  top = 10,
+  pool_imputations = "mean",
+  pool_folds = "median",
+)
 ```
+
+
+```{r}
+shap_files <- file.path(
+  "../BenchResults",
+  "HD",
+  "csCPH",
+  paste0("outer_", 1:5),
+  "best_shap_cause_1.rds"
+)
+
+plot_shap_integrated(shap_files = shap_files,
+    top_n = 10,
+    ci_level = 0.95)
+
+plot_shap_time(out_root = "../BenchResults",
+               dataset = "HD",
+               outer_folds = 5,
+               model = "csCPH",
+               cause = 1,
+               top_n = 15,
+               ci_level = 0.95, 
+               stratify = TRUE)
+```
+```{r}
+models <- c( "csCPH", "FGRP", "FGR", "DeepHit", "DeSurv")
+out_dir <- "../BenchResults/HD"
+feature_order <- c("trtgivenRT", "age", "clinstg2", "medwidsiS", "medwidsiN","sexM", "extranodY")
+
+res <- rank_plot_top_vars(
+  out_root = "../BenchResults",
+  dataset = "HD",
+  models = models,
+  outer_folds = 5,
+  cause = 1,
+  top_per_model = 10,
+  pool_folds = "mean",
+  source = "permutation",
+  feature_order = feature_order,
+  model_order = models,
+  title = "HD - Permutation Importance",
+  save_path = file.path(out_dir, "importance_perm_heatmap.pdf")
+)
+
+res2 <- rank_plot_top_vars(
+  out_root = "../BenchResults",
+  dataset = "HD",
+  models = models,
+  outer_folds = 5,
+  cause = 1,
+  top_per_model = 10,
+  pool_folds = "mean",
+  source = "shap",
+  feature_order = feature_order,
+    title = "HD - SHAP",
+  model_order = models,
+  save_path = file.path(out_dir, "importance_shap_heatmap.pdf")
+)
+
+```
+
+
 
 ```{r}
 data_root <- "../BenchResults"
@@ -366,7 +407,7 @@ horizon = 6.003
 
 results <- get_results(data_root = data_root, 
                         dataset = dataset, 
-                        python_models = list("DeepHit", "DeSurv"), 
+                        python_models = list("DeSurv", "DeepHit"), 
                         r_models = list("FGR", "RSF", "FGRP", "csCPH"), 
                         outer_folds = outer_folds, 
                         horizon =  horizon,
@@ -388,211 +429,38 @@ plotUtility <- ClinicalUtility(
 print(plotUtility)
 ```
 
-
 ```{r}
-data_root <- "../BenchResults"
-dataset   <- "HD"
+print(results$oes)
 
-models <- list( "FGR", "RSF", "FGRP", "csCPH", "DeepHit", "DeSurv")
-outer_folds = 5
+oes <- results$oes  
 
-res <- list()
-res_rmlt <- list()
+oe_df <- do.call(rbind, lapply(names(oes), function(nm) {
+  x <- oes[[nm]]
 
-all_cifs <- list()
-all_test <- list()
-all_rmlt <- list()
-
-all_test_folds <- NULL
-
-horizon_calibration = 6.003
-
-for (model in models) {
-  fold_dir <- file.path(data_root, dataset, model)
-  
-  res[[model]] <- vector("list", outer_folds)
-  res_rmlt[[model]]  <- vector("list", outer_folds)
-  
-  for (v in seq_len(outer_folds)) {
-    cif_path <- file.path(fold_dir, sprintf("outer_%d", v),
-                          "cif.parquet")
-    test_path <- file.path(data_root, dataset, 
-                         sprintf("outer_%d", v), "test.parquet")
-    
-    df_cif <- read_parquet(cif_path)
-    df_test <- read_parquet(test_path)
-    # align row ids 
-    #df_test <- df_test %>% 
-      #arrange(match(row_id, unique(df_cif$row_id)))
-
-    # arrange the df 
-    times  <- sort(unique(df_cif$time))
-    causes <- sort(unique(df_cif$cause))
-    n  <- nrow(df_test)
-    K  <- length(causes)
-    Tm <- length(times)
-    
-    # cause of interest 
-    cause_idx = 1  
-    
-    if (!("row_id" %in% names(df_cif))) {
-      stopifnot(n * K * Tm == nrow(df_cif))
-      df_cif$row_id <- rep(df_test$row_id, each = Tm * K)
-    }
-    
-    # df_cif <- df_cif %>%
-    #   mutate(row_id = factor(row_id, levels=df_test$row_id, 
-    #                          ordered = TRUE), 
-    #          cause = factor(cause, levels = causes, 
-    #                         ordered = TRUE)) %>%
-    #   arrange(row_id, cause, time)
-    
-    # python models need rearrange of array
-    if (model == "DeSurv" || model == "DeepHit"){
-      # python
-      #out <- aperm(array(df_cif$cif,  dim = c(Tm, K, n)), c(3, 2, 1))
-      ord <- order(match(df_cif$row_id, df_test$row_id), 
-                 df_cif$time, df_cif$cause)
-    
-      df_cif <- df_cif[ord, , drop = FALSE]
-      stopifnot(length(df_cif$cif) == n * K * Tm)
-      out <- aperm(array(df_cif$cif, dim = c(K, Tm, n)), c(3, 1, 2))
-      
-      #browser()
-      # set.seed(56)
-      # ids <- sample(seq_len(n), size = min(50, n))
-      # matplot(times, t(out[ids, cause_idx, ]), type = "l", lty = 1,
-      #         xlab = "Time", 
-      #         ylab = paste("CIF (cause", causes[cause_idx], ")"),
-      #         main = paste("Fold", v, "- Cause", causes[cause_idx],
-      #                      "- Model", model))
-    } else {
-      # R
-      out <- array(df_cif$cif, dim = c(n, K, Tm))
-      
-      # set.seed(56)
-      # ids <- sample(seq_len(n), size = min(50, n))
-      # matplot(times, t(out[ids, cause_idx, ]), type = "l", lty = 1,
-      #         xlab = "Time", 
-      #         ylab = paste("CIF (cause", causes[cause_idx], ")"),
-      #         main = paste("Fold", v, "- Cause", causes[cause_idx],
-      #                      "- Model", model))
-      
-    }
-
-    ### evaluation of outer_folds at multiple time points
-    res[[model]][[v]] <- score_from_cifs(
-      out      = out,
-      test     = df_test, 
-      times    = times, 
-      causes   = causes, 
-      time_col = "time", 
-      status_col = "event", 
-      metrics = c("brier","auc", 
-                  "cidx_pec", "cidx_survM", 
-                  "calib_measures"),
-      summary = c("ibs"),
-      cens.method = "ipcw", 
-      cens.model = "km"
-    )
-    
-    all_cifs[[model]][[v]] <- out
-    all_test[[v]] <- df_test
-    
-    ### Computation of RMST
-    all_rmlt[[model]][[v]] <- compute_rmlt_from_cif(out, 
-                                      times, 
-                                      tau = max(times))
-    ## Evaluation of RMST of 
-    res_rmlt[[model]][[v]] <- score_from_rmlt(
-        rmlt      = all_rmlt[[model]][[v]],
-        test     = df_test,
-        times    = max(times),
-        causes   = causes,
-        time_col = "time",
-        status_col = "event",
-        metrics = c("cidx_pec"),
-        cens.method = "ipcw",
-        cens.model = "km"
-      )
-    #browser()
-    
-  }
-  #browser()
-  # concatenate folds cifs results, to get the full prediction test
-  all_cifs[[model]] <- abind::abind(all_cifs[[model]], 
-                                    along = 1)
-  
-  # we preselect horizon at 5 years:
-  if (is.null(all_test_folds)) {
-    all_test_folds <- data.frame(do.call(rbind, all_test))
-  }
-  
-  horizon_idx <- which.min(abs(times - horizon_calibration))
-  horizon <- times[horizon_idx] 
-  print(horizon_idx)
-  print(horizon)
-  
-  ## calibration across all outer folds at once, 
-  ## we could potentially do a calibration plot per fold, 
-  ## but might be better a global calibration plot
-  cause1 <- all_cifs[[model]][ , cause_idx, ]
-  
-  # plotFrame <- CalibrationPlot2(model_name = model,
-  #                              predictions = cause1[, horizon_idx],
-  #                              data = all_test_folds,
-  #                              time = all_test_folds$time,
-  #                              status = all_test_folds$event,
-  #                              tau = horizon,
-  #                              cause=1,
-  #                              cens.code=0,
-  #                              predictions.type = "CIF",
-  #                              method = "pseudovalues",
-  #                              #method = "subdistribution",
-  #                              bandwidth = NULL,
-  #                              quantiles=10,
-  #                              n.knots = 5,
-  #                              graph = TRUE)
-
-  plotFrame <- CalibrationPlot(model_name = model,
-                               predictions = cause1[, horizon_idx],
-                               data = all_test_folds,
-                               time = all_test_folds$time,
-                               status = all_test_folds$event,
-                               tau = horizon,
-                               cause=cause_idx,
-                               cens.code=0,
-                               loess_smoothing = TRUE,
-                               predictions.type = "CIF",
-                               #method = "subdistribution",
-                               bandwidth = NULL,
-                               graph = TRUE)
-
-  print(plotFrame$graphs)
-  
-  
-  col_name <- paste0(
-    "cif_cause", cause_idx, "_", model, "_t",
-    round(horizon, 1)
+  data.frame(
+    key   = nm,
+    cause = as.integer(sub(".*cause([0-9]+).*", "\\1", nm)),
+    time  = as.numeric(sub(".*_t([0-9.]+)$", "\\1", nm)),
+    model = sub("^cif_cause[0-9]+_(.*)_t[0-9.]+$", "\\1", nm),
+    OE    = as.numeric(x["OE"]),
+    lower = as.numeric(x["lower"]),
+    upper = as.numeric(x["upper"]),
+    row.names = NULL
   )
-  all_test_folds[[col_name]] <- as.numeric(cause1[, horizon_idx])
-}
+}))
+
+# example: cause 1 at t=60.1
+df <- subset(oe_df, cause == 1 & abs(time - 6) < 1e-8)
+
+ggplot(df, aes(x = reorder(model, OE), y = OE)) +
+  geom_hline(yintercept = 1, linetype = 2, color = "grey50") +
+  geom_errorbar(aes(ymin = lower, ymax = upper), width = 0.15, linewidth = 0.5) +
+  geom_point(size = 2) +
+  coord_flip() +
+  theme_minimal(base_size = 14) +
+  labs(x = NULL, y = "O/E (95% CI)")
 
 
-predictor_cols <- paste0(
-  "cif_cause", cause_idx, "_", models, "_t", round(horizon, 1)
-)
-
-plotUtility <- ClinicalUtility(
-  data      = all_test_folds,
-  outcome   = "event",
-  ttoutcome = "time",
-  predictors = predictor_cols,
-  timepoint = horizon,
-  cmprsk    = TRUE
-)
-
-print(plotUtility)
 ```
 
 
@@ -615,7 +483,6 @@ a_long <- cbind(
 a_long[(a_long["cause"] == 1),]
 ```
 
-
 ```{r}
 b <- agg$ibs
 b_long <- cbind(
@@ -623,21 +490,16 @@ b_long <- cbind(
   as.data.frame(b$x)
 )
 
-b_long[(b_long["time"] == tail(times, 1) & b_long["cause"] == 1),]
+b_long[(b_long["time"] == 6.003 & b_long["cause"] == 1),]
 
 ```
-121	csCPH	1	30.003	0.1983358	0.1959347	0.007800084	0.9916791	0.1923891	0.2102695
-122	DeepHit	1	30.003	0.2095365	0.2071666	0.005401560	1.0476823	0.2046300	0.2164539
-123	DeSurv	1	30.003	0.2005224	0.2028213	0.006690620	1.0026118	0.1914778	0.2067080
-124	FGR	1	30.003	0.1977166	0.1955084	0.007176021	0.9885831	0.1923682	0.2086732
-125	FGRP	1	30.003	0.1955079	0.1932352	0.004000834	0.9775394	0.1930152	0.2016790
-126	RSF	1	30.003	0.1984928	0.1965390	0.004986222	0.9924638	0.1951892	0.2062980
+
 ```{r}
 times
 ```
 
 ```{r}
-tab <- summarize_out_of_sample(results$res_rmlt, num_causes = 2, times = max(times))
+tab <- summarize_out_of_sample(results$res_rmlt, num_causes = 2, times = 6.003)
 
 agg <- aggregate_out_of_sample(tab, metrics = c("cidx_pec"))
 
@@ -655,12 +517,41 @@ a_long <- cbind(
 
 a_long[a_long["cause"] == 1,]
 ```
-	1	csCPH	1	30.003	0.5812438	0.5954075	0.04191694	2.906219	0.5211337	0.6163264
-2	DeepHit	1	30.003	0.5575948	0.5453234	0.04030151	2.787974	0.5094057	0.6053220
-3	DeSurv	1	30.003	0.5732955	0.5647885	0.04881958	2.866478	0.5149334	0.6389984
-4	FGR	1	30.003	0.5812442	0.5964513	0.04252205	2.906221	0.5206476	0.6169139
-5	FGRP	1	30.003	0.5800800	0.5848061	0.04030796	2.900400	0.5201639	0.6134221
-6	RSF	1	30.003	0.5672441	0.5747581	0.03443862	2.836221	0.5150163	0.5973252
+
+
+```{r}
+horizon <- 6.003
+out_corr <- plot_models_corr(
+  data_root = "../BenchResults",
+  dataset   = "HD",
+  r_models    = c("csCPH", "FGR","FGRP", "RSF"),
+  python_models = c("DeSurv", "DeepHit"),
+  source = "CIF",
+  outer_folds = 5,
+  t_plot    = horizon,
+  cause_of_interest = 1,
+  file_out = "../BenchResults/HD",
+  width = 8,
+  height = 4.5)
+
+out_corr$plot
+out_corr <- plot_models_corr(
+  data_root = "../BenchResults",
+  dataset   = "HD",
+  r_models    = c("csCPH", "FGR","FGRP", "RSF"),
+  python_models = c("DeSurv", "DeepHit"),
+  source = "RMLT",
+  outer_folds = 5,
+  t_plot    = horizon,
+  cause_of_interest = 1,
+  file_out = "../BenchResults/HD",
+  width = 8,
+  height = 4.5)
+
+#out_corr$pred_all
+out_corr$plot
+
+```
 
 
 ### save tables

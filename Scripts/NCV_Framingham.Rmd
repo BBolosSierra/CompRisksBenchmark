@@ -48,9 +48,6 @@ ggplot(fc2, aes(x = CR_time)) +
   labs(x = "Time (months)", y = "Count")
 
 ```
-```{r}
-
-```
 
 ```{r}
 hist(fc$CR_time, breaks=100)
@@ -61,11 +58,14 @@ hist(fc$CR_time, breaks=100)
 tmax = max(fc$CR_time)
 tmin = min(fc$CR_time)
 # generate sequence
-times <- seq(tmin, tmax, 25)
+times <- seq(tmin, tmax, 30)
 # removing the last time to avoid issues when evaluating in particular folds
 times <- times[seq_len(length(times))[-length(times)]]
 
 length(times)
+```
+```{r}
+times
 ```
 
 
@@ -96,6 +96,9 @@ create_nested_splits(
 ```{r}
 train1 <- as.data.frame(arrow::read_parquet("../BenchResults/FRAMINGHAM/outer_1/train.parquet"))
 test1  <- as.data.frame(arrow::read_parquet("../BenchResults/FRAMINGHAM/outer_1/test.parquet"))
+```
+```{r}
+t
 ```
 
 
@@ -180,6 +183,41 @@ nested_cv_from_bench(
   seed      = 123
 )
 ```
+```{r}
+horizon = 60
+out_corr <- plot_models_corr(
+  data_root = "../BenchResults",
+  dataset   = "FRAMINGHAM",
+  r_models    = c("csCPH", "FGR","FGRP", "RSF"),
+  python_models = c("DeSurv", "DeepHit"),
+  outer_folds = 3,
+  source = "CIF",
+  t_plot    = horizon,
+  cause_of_interest = 1,
+  file_out = "../BenchResults/FRAMINGHAM",
+  width = 8,
+  height = 4.5
+)
+out_corr$pred_all
+out_corr$plot
+
+out_corr <- plot_models_corr(
+  data_root = "../BenchResults",
+  dataset   = "FRAMINGHAM",
+  r_models    = c("csCPH", "FGR","FGRP", "RSF"),
+  python_models = c("DeSurv", "DeepHit"),
+  outer_folds = 3,
+  source = "RMLT",
+  t_plot    = horizon,
+  cause_of_interest = 1,
+  file_out = "../BenchResults/FRAMINGHAM",
+  width = 8.5,
+  height = 4.5
+)
+out_corr$pred_all
+out_corr$plot
+
+```
 
 
 ```{r}
@@ -188,7 +226,7 @@ data_root <- "../BenchResults"
 dataset   <- "FRAMINGHAM"
 
 outer_folds = 3
-horizon = 250
+horizon = 60
 
 seed = 54
 
@@ -219,20 +257,54 @@ print(plotUtility)
 models = c("DeepHit", "DeSurv", "FGR", "RSF", "FGRP", "csCPH")
 ```
 
-
-
-
 ```{r}
-
 res <- results$res
 
 tab <- summarize_out_of_sample(res, num_causes = 2, times)
 
 agg <- aggregate_out_of_sample(tab, metrics = c("bs","ibs","auc","cidx_pec","cidx_survM","ICI","E50","E90","RSB", "Emax"))
 
-plot_out_of_sample(agg, metrics = c("bs", "ibs", "auc", "cidx_pec", "cidx_survM", "ICI", "E50", "E90", "Emax", "RSB"),
-                   cause = 1, plot_tau = TRUE)
+plot_out_of_sample(agg, metrics = c("bs", "ibs", "auc", "cidx_pec", "cidx_survM", "ICI", "E50", "E90", "Emax", "RSB"), cause = 1, plot_tau = TRUE, 
+                   ylimits = list(
+                ICI = c(0, 0.25)
+              ))
 ```
+
+```{r}
+print(results$oes)
+
+oes <- results$oes  
+
+oe_df <- do.call(rbind, lapply(names(oes), function(nm) {
+  x <- oes[[nm]]
+
+  data.frame(
+    key   = nm,
+    cause = as.integer(sub(".*cause([0-9]+).*", "\\1", nm)),
+    time  = as.numeric(sub(".*_t([0-9.]+)$", "\\1", nm)),
+    model = sub("^cif_cause[0-9]+_(.*)_t[0-9.]+$", "\\1", nm),
+    OE    = as.numeric(x["OE"]),
+    lower = as.numeric(x["lower"]),
+    upper = as.numeric(x["upper"]),
+    row.names = NULL
+  )
+}))
+
+# example: cause 1 at t=60.1
+df <- subset(oe_df, cause == 1 & abs(time - 60) < 1e-8)
+
+ggplot(df, aes(x = reorder(model, OE), y = OE)) +
+  geom_hline(yintercept = 1, linetype = 2, color = "grey50") +
+  geom_errorbar(aes(ymin = lower, ymax = upper), width = 0.15, linewidth = 0.5) +
+  geom_point(size = 2) +
+  coord_flip() +
+  theme_minimal(base_size = 14) +
+  labs(x = NULL, y = "O/E (95% CI)")
+
+
+```
+
+
 ```{r}
 a <- agg[["bs"]]
 a_long <- cbind(
@@ -240,7 +312,9 @@ a_long <- cbind(
   as.data.frame(a$x)
 )
 
-a_long[(a_long["time"] == 250 & a_long["cause"] == 1),]
+a_long[(a_long["time"] == horizon & a_long["cause"] == 1),]
+
+a_long <- a_long[(a_long["time"] == horizon & a_long["cause"] == 1),]
 ```
 
 
@@ -251,12 +325,12 @@ b_long <- cbind(
   as.data.frame(b$x)
 )
 
-b_long[(b_long["time"] == tail(times, 1) & b_long["cause"] == 1),]
+b_long[(b_long["time"] == horizon & b_long["cause"] == 1),]
 
+b_long <- b_long[(b_long["time"] == horizon & b_long["cause"] == 1),]
 ```
-```{r}
-times
-```
+
+
 ```{r}
 res_rmlt <- results$res_rmlt
 
@@ -277,6 +351,8 @@ a_long <- cbind(
 )
 
 a_long[a_long["cause"] == 1,]
+
+a_long <- a_long[a_long["cause"] == 1,]
 ```
 
 ```{r}
@@ -302,7 +378,186 @@ for (i in seq_len(outer_folds)) {
 }
 
 ```
+```{r}
+0.15*(nrow(fc))
+```
 
+
+```{r}
+times_red = times[seq(1, length(times), by = 2)]
+
+nested_posthoc_interpretability(
+  out_dir = "../BenchResults/FRAMINGHAM",
+  model_key = "FGRP",
+  do_importance = TRUE,
+  do_coefficients = TRUE,
+  do_cifshap_t = TRUE,
+  cause = 1,
+  cifshap_times = times_red,
+  cifshap_bg_size = 335,
+  cifshap_n_explain = 50,
+  cifshap_nsamples = 100,
+  seed = 123
+)
+nested_posthoc_interpretability(
+  out_dir = "../BenchResults/FRAMINGHAM",
+  model_key = "FGR",
+  do_importance = TRUE,
+  do_coefficients = TRUE,
+  do_cifshap_t = TRUE,
+  cause = 1,
+  cifshap_times = times_red,
+  cifshap_bg_size = 335,
+  cifshap_n_explain = 50,
+  cifshap_nsamples = 100,
+  seed = 123
+)
+nested_posthoc_interpretability(
+  out_dir = "../BenchResults/FRAMINGHAM",
+  model_key = "csCPH",
+  do_importance = TRUE,
+  do_coefficients = TRUE,
+  do_cifshap_t = TRUE,
+  cause = 1,
+  cifshap_times = times_red,
+  cifshap_bg_size = 335,
+  cifshap_n_explain = 50,
+  cifshap_nsamples = 100,
+  seed = 123
+)
+nested_posthoc_interpretability(
+  out_dir = "../BenchResults/FRAMINGHAM",
+  model_key = "RSF",
+  do_importance = TRUE,
+  do_coefficients = TRUE,
+  do_cifshap_t = TRUE,
+  cause = 1,
+  cifshap_times = times_red,
+  cifshap_bg_size = 335,
+  cifshap_n_explain = 50,
+  cifshap_nsamples = 100,
+  seed = 123
+)
+```
+```{r}
+plot_coefficients(
+  out_root = "../BenchResults",
+  dataset  = "FRAMINGHAM",
+  model    = "FGRP",
+  outer_folds = 3,
+  cause = 1,
+  top = 10,
+  pool_imputations = "mean",
+  pool_folds = "median",
+)
+plot_coefficients(
+  out_root = "../BenchResults",
+  dataset  = "FRAMINGHAM",
+  model    = "FGR",
+  outer_folds = 3,
+  cause = 1,
+  top = 10,
+  pool_imputations = "mean",
+  pool_folds = "median",
+)
+# plot_coefficients(
+#   out_root = "../BenchResults",
+#   dataset  = "FRAMINGHAM",
+#   model    = "RSF",
+#   outer_folds = 5,
+#   cause = 1,
+#   top = 10,
+#   pool_imputations = "mean",
+#   pool_folds = "median",
+# )
+plot_coefficients(
+  out_root = "../BenchResults",
+  dataset  = "FRAMINGHAM",
+  model    = "csCPH",
+  outer_folds = 3,
+  cause = 1,
+  top = 10,
+  pool_imputations = "mean",
+  pool_folds = "median",
+)
+```
+
+```{r}
+shap_files <- file.path(
+  "../BenchResults",
+  "FRAMINGHAM",
+  "FGRP",
+  paste0("outer_", 1:3),
+  "best_shap_cause_1.rds"
+)
+
+plot_shap_integrated(shap_files = shap_files,
+    top_n = 10,
+    ci_level = 0.95)
+
+plot_shap_time(out_root = "../BenchResults",
+               dataset = "FRAMINGHAM",
+               outer_folds = 3,
+               model = "FGRP",
+               cause = 1,
+               top_n = 15,
+               ci_level = 0.95, 
+               stratify = TRUE)
+
+plot_shap_time(out_root = "../BenchResults",
+               dataset = "FRAMINGHAM",
+               outer_folds = 3,
+               model = "FGR",
+               cause = 1,
+               top_n = 15,
+               ci_level = 0.95, 
+               stratify = TRUE)
+
+plot_shap_time(out_root = "../BenchResults",
+               dataset = "FRAMINGHAM",
+               outer_folds = 3,
+               model = "csCPH",
+               cause = 1,
+               top_n = 15,
+               ci_level = 0.95, 
+               stratify = TRUE)
+```
+```{r}
+models <- c("csCPH", "FGR", "FGRP", "DeSurv", "DeepHit")
+out_dir <- "../BenchResults/FRAMINGHAM"
+
+feature_order <- c("PREVCHD",  "AGE","SEX", "HDLC","PREVHYP","BPMEDS", "CIGPDAY", "HEARTRTE", "TOTCHOL",  "LDLC","BMI","SYSBP" ,"educ","GLUCOSE","CURSMOKE","DIABETES","DIABP")
+
+res_perm <- rank_plot_top_vars(
+  out_root = "../BenchResults",
+  dataset = "FRAMINGHAM",
+  models = models,
+  outer_folds = 3,
+  cause = 1,
+  top_per_model = 20,
+  pool_folds = "mean",
+  source = "permutation",
+  model_order = models,
+  feature_order = feature_order,
+  title = "Framingham - Permutation Importance",
+  save_path = file.path(out_dir, "importance_rank_permutation.pdf")
+)
+
+rank_plot_top_vars(
+  out_root = "../BenchResults",
+  dataset = "FRAMINGHAM",
+  models = models,
+  outer_folds = 3,
+  cause = 1,
+  top_per_model = 20,
+  pool_folds = "mean",
+  source = "shap",
+  model_order = models,
+  feature_order = feature_order,
+  title = "Framingham - SHAP",
+  save_path = file.path(out_dir, "importance_rank_shap.pdf")
+)
+```
 
 ### save tables
 
@@ -319,5 +574,5 @@ out_path <- file.path(out_dir, "agg_cidx_pec.parquet")
 write_parquet(a_long, out_path)
 ```
 
-
+##### Interpretability
 

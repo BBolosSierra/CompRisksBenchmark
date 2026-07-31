@@ -6,7 +6,9 @@
 #   extract_importance as null, in case some models do not have it
 #   extract_cifshap_t 
 #
-.survbench_env <- new.env(parent = emptyenv())
+if (!exists(".survbench_env", envir = .GlobalEnv, inherits = FALSE)) {
+  .survbench_env <- new.env(parent = .GlobalEnv)
+}
 
 register_cr_model <- function(key, fit, predict_cif, extract_coefficients = NULL, extract_importance = NULL,  extract_cifshap_t = NULL, info) {
   stopifnot(is.character(key), length(key) == 1, nzchar(key))

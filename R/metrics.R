@@ -318,114 +318,115 @@ ClinicalUtility <- function(data,
 }
 
 ### Make clinical utility plot a bit prettier
-plot_dca_gg <- function(nb, predictors,
-                        ylab = "Net benefit",
-                        ymin = NULL,
-                        model_cols = NULL,
-                        model_labels = NULL) {
-  
-  stopifnot(requireNamespace("ggplot2", quietly = TRUE))
-  stopifnot(requireNamespace("dplyr", quietly = TRUE))
-  stopifnot(requireNamespace("tidyr", quietly = TRUE))
-  stopifnot(requireNamespace("scales", quietly = TRUE))
-  
-  predictors <- as.character(predictors)
-  
-  extract_model <- function(s) {
-    sub("^cif_cause[0-9]+_(.*)_t[0-9.]+$", "\\1", s)
-  }
-  
-  pred_models <- extract_model(predictors)
-  
-  
-  if (is.null(model_cols)) {
-    model_cols <- c(
-      DeepHit_ibs_fixed  = "#00BA38",
-      DeepHit_ctd_fixed  = "#F8766D",
-      DeepHit_loss_fixed = "#619CFF",
-      DeSurv_fixed       = "#00BA38",
-      DeSurv_earlystop   = "#009E73",
-      DeSurv             = "#00BA38",
-      csCPH              = "#F8766D",
-      FGR                = "#00BFC4",
-      FGRP               = "#619CFF",
-      RSF                = "#F564E3"
-    )
-  }
-  
-  model_cols <- unlist(model_cols)
-  
-  if (is.null(model_labels)) {
-    model_labels <- stats::setNames(pred_models, pred_models)
-  }
-  
-  missing_cols <- setdiff(pred_models, names(model_cols))
-  if (length(missing_cols) > 0) {
-    stop("Missing colors for models: ", paste(missing_cols, collapse = ", "))
-  }
-  
-  missing_labels <- setdiff(pred_models, names(model_labels))
-  if (length(missing_labels) > 0) {
-    model_labels <- c(
-      model_labels,
-      stats::setNames(missing_labels, missing_labels)
-    )
-  }
-  
-  label_map <- stats::setNames(
-    unname(model_labels[pred_models]),
-    predictors
-  )
-  
-  pred_labels <- unique(unname(label_map[predictors]))
-  
-  col_map <- c(
-    "Treat none" = "black",
-    "Treat all"  = "grey40",
-    stats::setNames(
-      unname(model_cols[pred_models]),
-      pred_labels
-    )
-  )
-  
-  df <- nb |>
-    dplyr::select(threshold, dplyr::all_of(c("all", "none", predictors))) |>
-    tidyr::pivot_longer(
-      cols = -threshold,
-      names_to = "model_raw",
-      values_to = "y"
-    ) |>
-    dplyr::mutate(
-      model = dplyr::case_when(
-        model_raw == "none" ~ "Treat none",
-        model_raw == "all"  ~ "Treat all",
-        TRUE ~ dplyr::recode(model_raw, !!!label_map)
-      ),
-      model = factor(
-        model,
-        levels = c("Treat none", "Treat all", pred_labels)
-      )
-    )
-  
-  p <- ggplot2::ggplot(df, ggplot2::aes(threshold, y, color = model)) +
-    ggplot2::geom_hline(yintercept = 0, color = "grey70", linewidth = 0.6) +
-    ggplot2::geom_line(linewidth = 0.9, na.rm = TRUE) +
-    ggplot2::scale_x_continuous(labels = scales::percent_format(accuracy = 1)) +
-    ggplot2::scale_color_manual(values = col_map) +
-    ggplot2::theme_bw(base_size = 13) +
-    ggplot2::theme(
-      legend.title = ggplot2::element_blank(),
-      legend.text = ggplot2::element_text(size = 10),
-      legend.position = c(0.98, 0.98),
-      legend.justification = c(1, 1)
-    ) +
-    ggplot2::labs(x = "Threshold probability", y = ylab)
-  
-  if (!is.null(ymin)) {
-    p <- p + ggplot2::coord_cartesian(ylim = c(ymin, NA))
-  }
-  p
-}
+# plot_dca_gg <- function(nb, predictors,
+#                         ylab = "Net benefit",
+#                         ymin = NULL,
+#                         model_cols = NULL,
+#                         model_labels = NULL) {
+#   
+#   stopifnot(requireNamespace("ggplot2", quietly = TRUE))
+#   stopifnot(requireNamespace("dplyr", quietly = TRUE))
+#   stopifnot(requireNamespace("tidyr", quietly = TRUE))
+#   stopifnot(requireNamespace("scales", quietly = TRUE))
+#   
+#   predictors <- as.character(predictors)
+#   
+#   extract_model <- function(s) {
+#     sub("^cif_cause[0-9]+_(.*)_t[0-9.]+$", "\\1", s)
+#   }
+#   
+#   pred_models <- extract_model(predictors)
+#   
+#   
+#   if (is.null(model_cols)) {
+#     model_cols <- c(
+#       DeepHit_ibs_fixed  = "#00BA38",
+#       DeepHit_ctd_fixed  = "#F8766D",
+#       DeepHit_loss_fixed = "#619CFF",
+#       DeSurv_fixed       = "#00BA38",
+#       DeSurv_earlystop   = "#009E73",
+#       DeepHit            = "#B79F00",
+#       DeSurv             = "#00BA38",
+#       csCPH              = "#F8766D",
+#       FGR                = "#00BFC4",
+#       FGRP               = "#619CFF",
+#       RSF                = "#F564E3"
+#     )
+#   }
+#   
+#   model_cols <- unlist(model_cols)
+#   
+#   if (is.null(model_labels)) {
+#     model_labels <- stats::setNames(pred_models, pred_models)
+#   }
+#   
+#   missing_cols <- setdiff(pred_models, names(model_cols))
+#   if (length(missing_cols) > 0) {
+#     stop("Missing colors for models: ", paste(missing_cols, collapse = ", "))
+#   }
+#   
+#   missing_labels <- setdiff(pred_models, names(model_labels))
+#   if (length(missing_labels) > 0) {
+#     model_labels <- c(
+#       model_labels,
+#       stats::setNames(missing_labels, missing_labels)
+#     )
+#   }
+#   
+#   label_map <- stats::setNames(
+#     unname(model_labels[pred_models]),
+#     predictors
+#   )
+#   
+#   pred_labels <- unique(unname(label_map[predictors]))
+#   
+#   col_map <- c(
+#     "Treat none" = "black",
+#     "Treat all"  = "grey40",
+#     stats::setNames(
+#       unname(model_cols[pred_models]),
+#       pred_labels
+#     )
+#   )
+#   
+#   df <- nb |>
+#     dplyr::select(threshold, dplyr::all_of(c("all", "none", predictors))) |>
+#     tidyr::pivot_longer(
+#       cols = -threshold,
+#       names_to = "model_raw",
+#       values_to = "y"
+#     ) |>
+#     dplyr::mutate(
+#       model = dplyr::case_when(
+#         model_raw == "none" ~ "Treat none",
+#         model_raw == "all"  ~ "Treat all",
+#         TRUE ~ dplyr::recode(model_raw, !!!label_map)
+#       ),
+#       model = factor(
+#         model,
+#         levels = c("Treat none", "Treat all", pred_labels)
+#       )
+#     )
+#   
+#   p <- ggplot2::ggplot(df, ggplot2::aes(threshold, y, color = model)) +
+#     ggplot2::geom_hline(yintercept = 0, color = "grey70", linewidth = 0.6) +
+#     ggplot2::geom_line(linewidth = 0.9, na.rm = TRUE) +
+#     ggplot2::scale_x_continuous(labels = scales::percent_format(accuracy = 1)) +
+#     ggplot2::scale_color_manual(values = col_map) +
+#     ggplot2::theme_bw(base_size = 13) +
+#     ggplot2::theme(
+#       legend.title = ggplot2::element_blank(),
+#       legend.text = ggplot2::element_text(size = 10),
+#       legend.position = c(0.98, 0.98),
+#       legend.justification = c(1, 1)
+#     ) +
+#     ggplot2::labs(x = "Threshold probability", y = ylab)
+#   
+#   if (!is.null(ymin)) {
+#     p <- p + ggplot2::coord_cartesian(ylim = c(ymin, NA))
+#   }
+#   p
+# }
 
 ### Make clinical utility plot a bit prettier
 plot_dca_gg <- function(
@@ -462,7 +463,9 @@ plot_dca_gg <- function(
       csCPH                   = "#F8766D",
       FGR                     = "#00BFC4",
       FGRP                    = "#619CFF",
-      RSF                     = "#F564E3"
+      RSF                     = "#F564E3",
+      DeepHit                 = "#B79F00",
+      DeSurv                  = "#00BA38"
     )
   }
   
@@ -554,7 +557,13 @@ plot_dca_gg <- function(
       legend.title = ggplot2::element_blank(),
       legend.text = ggplot2::element_text(size = 10),
       legend.position = c(0.98, 0.98),
-      legend.justification = c(1, 1)
+      legend.justification = c(1, 1),
+      
+      axis.title.x = ggplot2::element_text(size = 11),
+      axis.title.y = ggplot2::element_text(size = 11),
+      
+      axis.text.x = ggplot2::element_text(size = 11),
+      axis.text.y = ggplot2::element_text(size = 11)
     ) +
     ggplot2::labs(
       x = "Threshold probability",
@@ -815,8 +824,11 @@ CalibrationPlot <- function(model_name=NULL,
           y1 = freqs_rescaled
         )
       }
-
-      new_model_name <- model_labels[model_name]
+      
+      if (is.null(model_labels)) {
+        new_model_name <- model_name
+      } else {
+        new_model_name <- model_labels[model_name]}
       
       p <- ggplot(df, aes(x = pred, y = obs)) +
         geom_ribbon(aes(ymin = lower, ymax = upper),
@@ -833,11 +845,21 @@ CalibrationPlot <- function(model_name=NULL,
           x = "Predicted risk",
           y = "Observed proportions (pseudo-values)",
           title = paste0(
-            new_model_name, ". Calibration for cause ", cause,
-            " at time ", round(eval_time, 1)#, e_txt
+            new_model_name, " - Calibration for cause ", cause,
+            " at time ", round(eval_time, 1), " months"
+            #, e_txt
           )
         ) +
-        theme_minimal()
+        theme_minimal(base_size = 13) +
+        theme(
+          axis.title.x = element_text(size = 11),
+          axis.title.y = element_text(size = 11),
+          axis.text.x  = element_text(size = 11),
+          axis.text.y  = element_text(size = 11),
+          legend.title = element_text(size = 5),
+          legend.text = element_text(size = 5),
+          plot.title = element_text(size = 12, face = "plain", hjust = 0.5),
+        )
       
       ## add spikes if available
       if (!is.null(spikes_df)) {
@@ -1166,7 +1188,7 @@ ibs_permutation_r <- function(
   names(test) <- c(time_col, status_col)
   
   f <- as.formula(sprintf("Hist(%s, %s) ~ 1", time_col, status_col))
-  
+
   model_name <- paste0("cif_cause_", as.integer(cause))
   
   sc <- riskRegression::Score(

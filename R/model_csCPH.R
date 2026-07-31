@@ -38,7 +38,7 @@ register_cr_model(
   },
   
   ## Second action is to predict the CIF
-  predict_cif = function(fit_obj, x_new, times, product.limit = product.limit) {
+  predict_cif = function(fit_obj, x_new, times, product.limit = TRUE) {
 
     x_new <- as.data.frame(x_new)
     times <- as.numeric(times)
@@ -55,7 +55,7 @@ register_cr_model(
         newdata = x_new,
         times   = times,
         cause   = k,
-        product.limit = product.limit
+        #product.limit = product.limit # THIS GIVES PROBLEMS DOWNSTREAM...
       )
 
       out[, j, ] <- as.matrix(pj)

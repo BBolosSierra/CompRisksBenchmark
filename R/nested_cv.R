@@ -101,6 +101,200 @@ load_inner_data <- function(fold_dir, schema, outer_train_df) {
   list(inner_dirs = inner_dirs, inner_data = inner_data)
 }
 
+runtime_single_fold <- function(out_dir = "../BenchResults",
+                                      model_key,
+                                      outer_fold = 1,
+                                      cause_of_interest = 1,
+                                      fixed_cfg = list(),
+                                      seed = 123,
+                                      verbose = TRUE,
+                                      drop_cols_after_impute = NULL,
+                                      ...) {
+  
+  manifest_path <- file.path(out_dir, "manifest.json")
+  times_path    <- file.path(out_dir, "times.json")
+  schema_path   <- file.path(out_dir, "data_types.json")
+  
+  man <- jsonlite::fromJSON(manifest_path, simplifyVector = TRUE)
+  times <- sort(unique(as.numeric(jsonlite::fromJSON(times_path, simplifyVector = TRUE))))
+  schema <- jsonlite::fromJSON(schema_path, simplifyVector = TRUE)
+  
+  dots <- list(...)
+  
+  na.action <- if (!is.null(dots$na.action)) dots$na.action else "na.impute"
+  nimpute <- if (!is.null(dots$nimpute)) dots$nimpute else 1
+  product.limit <- if (!is.null(dots$product.limit)) dots$product.limit else TRUE
+  
+  feature_cols <- setdiff(man$features, "row_id")
+  
+  if (!is.null(drop_cols_after_impute)) {
+    feature_cols <- setdiff(feature_cols, drop_cols_after_impute)
+  }
+  
+  mdl  <- get_cr_model(model_key)
+  meta <- mdl$info()
+  
+  fold <- 1
+  fold_dir <- file.path(out_dir, sprintf("outer_%d", fold))
+  
+  if (verbose) {
+    cat("Runtime benchmark\n")
+    cat("Model:", meta$name, "\n")
+    cat("Fold: outer_1 only\n")
+    cat("Fixed config:\n")
+    print(fixed_cfg)
+  }
+  
+  set.seed(seed)
+  
+  outer_data <- load_outer_data(fold_dir, schema)
+  m_outer <- length(outer_data)
+  
+  train <- outer_data[[outer_fold]]$train
+  test  <- outer_data[[outer_fold]]$test
+  
+  causes <- sort(unique(train$event[train$event != 0]))
+  stopifnot(cause_of_interest %in% causes)
+  
+  cif_list <- vector("list", m_outer)
+  fit_list <- vector("list", m_outer)
+  
+  store_dir <- build_store_paths_r(out_dir, model = model_key, fold = fold)
+  dir.create(store_dir, recursive = TRUE, showWarnings = FALSE)
+  
+  start_total <- Sys.time()
+  
+  fit_seconds <- 0
+  #prediction_seconds <- 0
+  
+  row_ids_test <- rownames(test)
+  fit_args <- fixed_cfg
+  
+  if (!is.null(na.action)) {
+    fit_args$na.action <- na.action
+  }
+  
+  if (!is.null(nimpute)) {
+    fit_args$nimpute <- nimpute
+  }
+  
+  
+  for (m in seq_len(m_outer)) {
+    
+    tr_m <- outer_data[[m]]$train
+    te_m <- outer_data[[m]]$test
+    
+    dm <- remake_X(tr_m, te_m, feature_cols)
+    
+    x_tr <- dm$x_train
+    x_te <- dm$x_new
+    #browser()
+    
+    #keep_test <- rep(TRUE, nrow(x_te))
+    
+    #if (na.action == "na.omit") {
+    #  keep_test <- stats::complete.cases(x_te)
+    #  x_te <- x_te[keep_test, , drop = FALSE]
+    #  te_m <- te_m[keep_test, , drop = FALSE]
+    #}
+    
+    
+    start_fit <- Sys.time()
+    
+    fit <- mdl$fit(
+      x = x_tr,
+      y_time = tr_m$time,
+      y_event = tr_m$event,
+      args = fit_args
+    )
+    
+    end_fit <- Sys.time()
+    
+    #start_pred <- Sys.time()
+    
+    #pred_args <- list(
+    #  x_new = x_te,
+    #  times = times)
+    
+    #if (!is.null(product.limit)) {
+    #  pred_args$product.limit <- product.limit
+    #}
+    
+    #cif_list[[m]] <- do.call(
+    #  mdl$predict_cif,
+    #  c(list(fit), pred_args))
+    
+    #end_pred <- Sys.time()
+    
+    fit_list[[m]] <- fit
+    
+    fit_seconds <- fit_seconds +
+      as.numeric(difftime(end_fit, start_fit, units = "secs"))
+    
+    #prediction_seconds <- prediction_seconds +
+    #  as.numeric(difftime(end_pred, start_pred, units = "secs"))
+  }
+  
+  #pred <- pool_cifs_mean(cif_list)
+  
+  #end_total <- Sys.time()
+  
+  #total_seconds <- as.numeric(difftime(end_total, start_total, units = "secs"))
+  
+  saveRDS(
+    fit_list,
+    file = file.path(store_dir, "fit_outer1_fixed_cfg.rds"),
+    compress = "xz"
+  )
+  
+  saveRDS(
+    fixed_cfg,
+    file = file.path(store_dir, "fixed_cfg_outer1.rds"),
+    compress = "xz"
+  )
+  
+  #save_cif_r(
+  #  store_dir,
+  #  cif = pred,
+  #  times = times,
+  #  cause_of_interest = cause_of_interest,
+  #  row_ids = row_ids_test,
+  #  causes = causes
+  #)
+  
+  runtime <- list(
+    model = model_key,
+    model_name = meta$name,
+    fold = "outer_1",
+    dataset_size = nrow(train) + nrow(test),
+    #train_size = nrow(train),
+    #test_size = nrow(test),
+    m_imputations = m_outer,
+    cause_of_interest = cause_of_interest,
+    fit_seconds = fit_seconds,
+    #prediction_seconds = prediction_seconds,
+    #total_seconds = total_seconds,
+    fixed_cfg = fixed_cfg,
+    seed = seed,
+    na_action = na.action,
+    nimpute = nimpute#,
+    #product_limit = product.limit
+  )
+  
+  jsonlite::write_json(
+    runtime,
+    path = file.path(store_dir, "runtime_outer1.json"),
+    pretty = TRUE,
+    auto_unbox = TRUE
+  )
+  
+  if (verbose) {
+    print(runtime)
+    cat("[outer 1] runtime done\n")
+  }
+  
+  invisible(runtime)
+}
 #### same function but now takes pre-defined sets: 
 nested_cv_from_bench <- function(out_dir = "../BenchResults",
                                  model_key,
@@ -184,20 +378,20 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
     causes <- sort(unique(train$event[train$event != 0]))
     
     # for conformal metrics
-    calib <- if (!is.null(outer_data[[1]]$calib)) outer_data[[1]]$calib else NULL
-    has_calib <- !is.null(calib)
+    #calib <- if (!is.null(outer_data[[1]]$calib)) outer_data[[1]]$calib else NULL
+    #has_calib <- !is.null(calib)
     
     stopifnot(cause_of_interest %in% causes)
 
     set.seed(seed + v)
     
+    #print(args(mdl$predict_cif))
+    #print(args(mdl$fit))
+    
     if (!has_grid) {
 
       cif_list <- vector("list", m_outer)
       fit_list <- vector("list", m_outer)
-      
-      # if conformal
-      cif_calib_list <- if (has_calib) vector("list", m_outer) else NULL
       
       store_dir <- build_store_paths_r(out_dir, model = model_key, fold = v)
       dir.create(store_dir, recursive = TRUE, showWarnings = FALSE)
@@ -220,15 +414,6 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
         cif_list[[m]] <- mdl$predict_cif(fit, x_tst, times,
                                          product.limit = product.limit) # cscph
         fit_list[[m]] <- fit 
-        
-        # if conformal 
-        if (has_calib) {
-          cal_m <- outer_data[[m]]$calib
-          dm_cal <- remake_X(tr_m, cal_m, feature_cols)
-          x_cal <- dm_cal$x_new
-          cif_calib_list[[m]] <- mdl$predict_cif(fit, x_cal, times, 
-                                                 product.limit = product.limit)
-        }
         
       }
        
@@ -260,13 +445,13 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
       if (verbose) cat("[outer", v, "] done (no tuning) \n")
       
       # if conformal
-      if (has_calib) {
-        pred_calib <- pool_cifs_mean(cif_calib_list)
-        save_cif_r(store_dir, cif = pred_calib, times = times,
-                   cause_of_interest = cause_of_interest,
-                   row_ids = rownames(calib), causes = causes,
-                   split = "calib")
-      }
+      # if (has_calib) {
+      #   pred_calib <- pool_cifs_mean(cif_calib_list)
+      #   save_cif_r(store_dir, cif = pred_calib, times = times,
+      #              cause_of_interest = cause_of_interest,
+      #              row_ids = rownames(calib), causes = causes,
+      #              split = "calib")
+      # }
       # when hyperpatameters are needed 
     } else {
 
@@ -300,6 +485,12 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
             
             x_tr_in <- dm$x_train
             x_va_in <- dm$x_new
+
+            if (na.action == "na.omit") {
+              keep_va <- stats::complete.cases(x_va_in)
+              x_va_in <- x_va_in[keep_va, , drop = FALSE]
+              va_m <- va_m[keep_va, , drop = FALSE]
+            }
             
             fit_in <- mdl$fit(x = x_tr_in,
                               y_time   = tr_m$time,
@@ -318,6 +509,11 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
           # reference first dataset, as the event and time is shared across,
           # and that is what the perfromance metric would do.
           val_ref <- jj[[1]]$val
+          
+          if (na.action == "na.omit") {
+            val_ref <- val_ref[keep_va, , drop = FALSE]
+          }
+          
           perf_in <- score_from_cifs(out = cif_in, 
                                      test = val_ref, 
                                      times = times, 
@@ -355,9 +551,6 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
       cif_list <- vector("list", m_outer)
       fit_list <- vector("list", m_outer)
       
-      # if conformal
-      cif_calib_list <- if (has_calib) vector("list", m_outer) else NULL
-
       store_dir <- build_store_paths_r(out_dir, model = model_key, fold = v)
       dir.create(store_dir, recursive = TRUE, showWarnings = FALSE)
         
@@ -370,6 +563,12 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
         x_tr_full <- dm$x_train
         x_tst     <- dm$x_new
         
+        # if na action omit with RSF
+        if (na.action == "na.omit") {
+          keep_test <- stats::complete.cases(x_tst)
+          x_tst <- x_tst[keep_test, , drop = FALSE]
+        }
+        
         fit_i <- mdl$fit(x = x_tr_full,
                          y_time  = tr_k$time,
                          y_event = tr_k$event,
@@ -381,15 +580,6 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
                                            na.action = na.action) # RSF
         
         fit_list[[mii]]  <- fit_i
-        
-        # if conformal 
-        if (has_calib) {
-          cal_k <- outer_data[[mii]]$calib
-          dm_cal <- remake_X(tr_k, cal_k, feature_cols)
-          x_cal <- dm_cal$x_new
-          cif_calib_list[[mii]] <- mdl$predict_cif(fit_i, x_cal, times,
-                                                   na.action = na.action)
-        }
         
       }
       # contains the prediction per cause optimised on the inner validation based only
@@ -415,35 +605,17 @@ nested_cv_from_bench <- function(out_dir = "../BenchResults",
       # save cifs
       store_dir <- build_store_paths_r(out_dir,
                                        model = model_key, fold = v)
+      
+      row_ids_test <- rownames(test)
+      if (na.action == "na.omit") {
+        row_ids_test <- row_ids_test[keep_test]
+      }
       # using best configs at the moment
       save_cif_r(store_dir, cif = pred, times = times,
                  cause_of_interest = cause_of_interest, 
                  optimised_on = optimised_on,
-                 row_ids = rownames(test), causes = causes)
+                 row_ids = row_ids_test, causes = causes)
       
-      
-      if (has_calib) {
-        pred_calib <- pool_cifs_mean(cif_calib_list)
-        save_cif_r(store_dir, cif = pred_calib, times = times,
-                   cause_of_interest = cause_of_interest,
-                   optimised_on = optimised_on,
-                   row_ids = rownames(calib), causes = causes,
-                   split = "calib")
-      }
-      
-      # score on the outer test
-      # perf <- score_from_cifs(out    = pred,
-      #                         test   = test,
-      #                         times  = times,
-      #                         causes = causes)
-      # save results of the outer
-      # results[[v]] <- list(
-      #   fold      = v, 
-      #   model_key = model_key,
-      #   times     = times, 
-      #   best_cfg  = best_cfg,
-      #   metrics = list(causes = causes,
-      #                  cause_ibs = perf$cause_ibs))
     }
   }
   #results
@@ -464,7 +636,11 @@ nested_posthoc_interpretability <- function(
     cifshap_n_times = 3,
     cifshap_bg_size = 50,
     cifshap_n_explain = 25,
-    cifshap_nsamples = 100, ...
+    cifshap_nsamples = 100, 
+    ids_from_model = NULL,
+    save_ids = TRUE,
+    n_times_shap = NULL,
+    ...
 ) {
   manifest_path <- file.path(out_dir, "manifest.json")
   times_path    <- file.path(out_dir, "times.json")
@@ -550,7 +726,10 @@ nested_posthoc_interpretability <- function(
           bg_size = cifshap_bg_size,
           n_explain = cifshap_n_explain,
           nsamples = cifshap_nsamples,
-          seed = seed
+          seed = seed,
+          #ids_from_model = NULL,
+          #save_ids = TRUE,
+          #n_times_shap = NULL,
         )
       }
       
@@ -682,6 +861,237 @@ run_importance <- function(
   invisible(imprt_list)
 }
 
+# run_cifshap <- function(
+#     out_dir,
+#     model_key,
+#     optimised_on = "ibs",
+#     fold,
+#     cause,
+#     outer_data,
+#     feature_cols,
+#     times,
+#     bg_size = 50,
+#     n_explain = 25,
+#     nsamples = 100,
+#     seed = 123, ...
+# ) {
+#   mdl <- get_cr_model(model_key)
+#   meta <- mdl$info()
+#   has_grid <- isTRUE(meta$needs_tuning)
+#   fit_file <- if (has_grid) {
+#     #sprintf("best_fit_cause_%s_opt_%s.rds", cause, optimised_on)
+#     sprintf("best_fit_cause_%s.rds", cause)
+#   } else {
+#     sprintf("fit_cause.rds")
+#   }
+#   if (is.null(mdl$extract_cifshap_t)) {
+#     stop(sprintf("Model '%s' does not define extract_cifshap_t().", model_key))
+#   }
+#   
+#   store_dir <- build_store_paths_r(out_dir, model = model_key, fold = fold)
+#   fit_path <- file.path(store_dir, fit_file)
+#   
+#   if (!file.exists(fit_path)) {
+#     stop(sprintf("Missing fit file: %s", fit_path))
+#   }
+#   
+#   fit_list <- readRDS(fit_path)
+#   shap_list <- vector("list", length(fit_list))
+#   
+#   for (mii in seq_along(fit_list)) {
+#     tr_k <- outer_data[[mii]]$train
+#     te_k <- outer_data[[mii]]$test
+#     
+#     dm <- remake_X(tr_k, te_k, feature_cols)
+#     x_tr_full <- dm$x_train
+#     x_tst     <- dm$x_new
+#     
+#     tr_ids <- rownames(tr_k)
+#     te_ids <- rownames(te_k)
+#     
+#     x_bg <- x_tr_full
+#     bg_id_exp <- tr_ids
+#     
+#     #create background dataset
+#     if (nrow(x_bg) > bg_size) {
+#       set.seed(seed + 10000L + fold * 100L + cause * 10L + mii)
+#       event <- tr_k$event
+#       
+#       # mantaining the event distrib
+#       idx_bg <- unlist(lapply(split(seq_along(event), event), function(idx) {
+#         n_take <- round(length(idx) / length(event) * bg_size)
+#         sample(idx, min(n_take, length(idx)))
+#       }))
+#       
+#       idx_bg <- sample(idx_bg)
+#       
+#       x_bg <- x_bg[idx_bg, , drop = FALSE]
+#       bg_id_exp <- tr_ids[idx_bg]
+#       
+#       #prop.table(table(tr_k$event))
+#       #prop.table(table(tr_k$event[idx_bg]))
+#     }
+#   
+#     #idx_cause <- which(event_te == cause)
+# 
+#     #x_exp <- x_tst[idx_cause, , drop = FALSE]
+#     #te_id_exp <- te_ids[idx_cause]
+#     
+#     
+#     set.seed(seed + 20000L + fold * 100L + cause * 10L + mii)
+#     event_te <- te_k$event
+#     
+#     idx_exp <- unlist(lapply(split(seq_along(event_te), event_te), function(idx) {
+#       n_take <- round(length(idx) / length(event_te) * n_explain)
+#       sample(idx, min(n_take, length(idx)))
+#     }))
+#     
+#     #idx_exp <- sample(seq_len(nrow(x_exp)), n_explain)
+#     #x_exp <- x_exp[idx_exp, , drop = FALSE]
+#     #te_id_exp <- te_ids[idx_exp]
+#     
+#     idx_exp <- sample(idx_exp)
+#     x_exp <- x_tst[idx_exp, , drop = FALSE]
+#     te_id_exp <- te_ids[idx_exp]
+#     
+#     #prop.table(table(te_k$event))
+#     #prop.table(table(te_k$event[idx_exp]))
+#     
+#     #browser()
+# 
+#     ids_dir <- file.path(store_dir, "cifshap_ids")
+#     dir.create(ids_dir, recursive = TRUE, showWarnings = FALSE)
+#     
+#     # save for python and reproducibility
+#     write.csv(
+#       data.frame(row_id = bg_id_exp),
+#       file = file.path(ids_dir, sprintf("background_ids_fold_%s_imp_%s_cause_%s.csv", fold, mii, cause)),
+#       row.names = FALSE
+#     )
+#     
+#     write.csv(
+#       data.frame(row_id = te_id_exp),
+#       file = file.path(ids_dir, sprintf("explain_ids_fold_%s_imp_%s_cause_%s.csv", fold, mii, cause)),
+#       row.names = FALSE
+#     )
+#     
+#     shap_list[[mii]] <- mdl$extract_cifshap_t(
+#       fit_obj = fit_list[[mii]],
+#       x_background = x_bg,
+#       x_explain = x_exp,
+#       times = times,
+#       cause_of_interest = cause,
+#       nsamples = nsamples,
+#       seed = seed + 30000L + fold * 100L + cause * 10L + mii
+#     )
+#     
+#     shap_list[[mii]]$row_ids <- te_id_exp
+#     shap_list[[mii]]$background_ids <- bg_id_exp
+#     shap_list[[mii]]$imputation <- mii
+#   }
+#   
+#   saveRDS(
+#     shap_list,
+#     file = file.path(store_dir, sprintf("best_shap_cause_%s.rds", cause)),
+#     compress = "xz"
+#   )
+#   
+#   invisible(shap_list)
+# }
+
+# run_cifshap <- function(
+#     out_dir,
+#     model_key,
+#     fold,
+#     cause,
+#     outer_data,
+#     feature_cols,
+#     times,
+#     bg_size = 50,
+#     n_explain = 25,
+#     nsamples = 100,
+#     seed = 123, ...
+# ) {
+#   mdl <- get_cr_model(model_key)
+#   meta <- mdl$info()
+#   has_grid <- isTRUE(meta$needs_tuning)
+#   fit_file <- if (has_grid) {
+#     sprintf("best_fit_cause_%s.rds", cause)
+#   } else {
+#     sprintf("fit_cause.rds")
+#   }
+#   if (is.null(mdl$extract_cifshap_t)) {
+#     stop(sprintf("Model '%s' does not define extract_cifshap_t().", model_key))
+#   }
+#   
+#   store_dir <- build_store_paths_r(out_dir, model = model_key, fold = fold)
+#   fit_path <- file.path(store_dir, fit_file)
+#   
+#   if (!file.exists(fit_path)) {
+#     stop(sprintf("Missing fit file: %s", fit_path))
+#   }
+#   
+#   fit_list <- readRDS(fit_path)
+#   shap_list <- vector("list", length(fit_list))
+#   
+#   for (mii in seq_along(fit_list)) {
+#     tr_k <- outer_data[[mii]]$train
+#     te_k <- outer_data[[mii]]$test
+#     
+#     dm <- remake_X(tr_k, te_k, feature_cols)
+#     x_tr_full <- dm$x_train
+#     x_tst     <- dm$x_new
+#     
+#     x_bg <- x_tr_full
+#     if (nrow(x_bg) > bg_size) {
+#       set.seed(seed + 10000L + fold * 100L + cause * 10L + mii)
+#       x_bg <- x_bg[sample(seq_len(nrow(x_bg)), bg_size), , drop = FALSE]
+#     }
+#     
+#     x_exp <- x_tst
+#     if (nrow(x_exp) > n_explain) {
+#       set.seed(seed + 20000L + fold * 100L + cause * 10L + mii)
+#       idx_exp <- sample(seq_len(nrow(x_exp)), n_explain)
+#       x_exp <- x_exp[idx_exp, , drop = FALSE]
+#       te_id_exp <- rownames(te_k)[idx_exp]
+#     } else {
+#       te_id_exp <- rownames(te_k)
+#     }
+#     
+#       cat(
+#       "Model =", model_key,
+#       "| fold =", fold,
+#       "| imp =", mii,
+#       "| background =", nrow(x_bg),
+#       "| explained =", nrow(x_exp),
+#       "| times =", length(times),
+#       "| nsamples =", nsamples,
+#       "\n"
+#     )
+#     shap_list[[mii]] <- mdl$extract_cifshap_t(
+#       fit_obj = fit_list[[mii]],
+#       x_background = x_bg,
+#       x_explain = x_exp,
+#       times = times,
+#       cause_of_interest = cause,
+#       nsamples = nsamples,
+#       seed = seed + 30000L + fold * 100L + cause * 10L + mii
+#     )
+#     
+#     shap_list[[mii]]$row_ids <- te_id_exp
+#     shap_list[[mii]]$imputation <- mii
+#   }
+#   
+#   saveRDS(
+#     shap_list,
+#     file = file.path(store_dir, sprintf("best_shap_cause_%s.rds", cause)),
+#     compress = "xz"
+#   )
+#   
+#   invisible(shap_list)
+# }
+
+# accepting ids
 run_cifshap <- function(
     out_dir,
     model_key,
@@ -694,108 +1104,181 @@ run_cifshap <- function(
     bg_size = 50,
     n_explain = 25,
     nsamples = 100,
-    seed = 123, ...
+    seed = 123,
+    ids_from_model = NULL,
+    save_ids = TRUE,
+    n_times_shap = NULL,
+    ...
 ) {
   mdl <- get_cr_model(model_key)
   meta <- mdl$info()
   has_grid <- isTRUE(meta$needs_tuning)
+
   fit_file <- if (has_grid) {
     #sprintf("best_fit_cause_%s_opt_%s.rds", cause, optimised_on)
     sprintf("best_fit_cause_%s.rds", cause)
   } else {
     sprintf("fit_cause.rds")
   }
+
   if (is.null(mdl$extract_cifshap_t)) {
     stop(sprintf("Model '%s' does not define extract_cifshap_t().", model_key))
   }
-  
+
   store_dir <- build_store_paths_r(out_dir, model = model_key, fold = fold)
   fit_path <- file.path(store_dir, fit_file)
-  
+
   if (!file.exists(fit_path)) {
     stop(sprintf("Missing fit file: %s", fit_path))
   }
-  
+
+  if (!is.null(n_times_shap) && length(times) > n_times_shap) {
+    times <- times[round(seq(1, length(times), length.out = n_times_shap))]
+  }
+
   fit_list <- readRDS(fit_path)
   shap_list <- vector("list", length(fit_list))
-  
+
+  ids_dir <- file.path(store_dir, "cifshap_ids")
+  dir.create(ids_dir, recursive = TRUE, showWarnings = FALSE)
+
+  if (!is.null(ids_from_model)) {
+    ids_source_dir <- file.path(
+      out_dir,
+      ids_from_model,
+      paste0("outer_", fold),
+      "cifshap_ids"
+    )
+  } else {
+    ids_source_dir <- NULL
+  }
+
   for (mii in seq_along(fit_list)) {
     tr_k <- outer_data[[mii]]$train
     te_k <- outer_data[[mii]]$test
-    
+
     dm <- remake_X(tr_k, te_k, feature_cols)
     x_tr_full <- dm$x_train
     x_tst     <- dm$x_new
-    
+
     tr_ids <- rownames(tr_k)
     te_ids <- rownames(te_k)
-    
-    x_bg <- x_tr_full
-    bg_id_exp <- tr_ids
-    
-    #create background dataset
-    if (nrow(x_bg) > bg_size) {
-      set.seed(seed + 10000L + fold * 100L + cause * 10L + mii)
-      event <- tr_k$event
-      
-      # mantaining the event distrib
-      idx_bg <- unlist(lapply(split(seq_along(event), event), function(idx) {
-        n_take <- round(length(idx) / length(event) * bg_size)
+
+    bg_id_path <- if (!is.null(ids_source_dir)) {
+      file.path(
+        ids_source_dir,
+        sprintf("background_ids_fold_%s_imp_%s_cause_%s.csv", fold, mii, cause)
+      )
+    } else {
+      NULL
+    }
+
+    ex_id_path <- if (!is.null(ids_source_dir)) {
+      file.path(
+        ids_source_dir,
+        sprintf("explain_ids_fold_%s_imp_%s_cause_%s.csv", fold, mii, cause)
+      )
+    } else {
+      NULL
+    }
+
+    if (!is.null(ids_source_dir) && file.exists(bg_id_path) && file.exists(ex_id_path)) {
+
+      bg_id_exp <- read.csv(bg_id_path, stringsAsFactors = FALSE)$row_id
+      te_id_exp <- read.csv(ex_id_path, stringsAsFactors = FALSE)$row_id
+
+      bg_id_exp <- as.character(bg_id_exp)
+      te_id_exp <- as.character(te_id_exp)
+
+      tr_ids_chr <- as.character(tr_ids)
+      te_ids_chr <- as.character(te_ids)
+
+      idx_bg <- match(bg_id_exp, tr_ids_chr)
+      idx_exp <- match(te_id_exp, te_ids_chr)
+
+      if (any(is.na(idx_bg))) {
+        stop("Some background IDs from ", ids_from_model, " were not found in training data.")
+      }
+
+      if (any(is.na(idx_exp))) {
+        stop("Some explained IDs from ", ids_from_model, " were not found in test data.")
+      }
+
+      x_bg <- x_tr_full[idx_bg, , drop = FALSE]
+      x_exp <- x_tst[idx_exp, , drop = FALSE]
+
+    } else {
+
+      x_bg <- x_tr_full
+      bg_id_exp <- tr_ids
+
+      #create background dataset
+      if (nrow(x_bg) > bg_size) {
+        set.seed(seed + 10000L + fold * 100L + cause * 10L + mii)
+        event <- tr_k$event
+
+        # mantaining the event distrib
+        idx_bg <- unlist(lapply(split(seq_along(event), event), function(idx) {
+          n_take <- round(length(idx) / length(event) * bg_size)
+          sample(idx, min(n_take, length(idx)))
+        }))
+
+        idx_bg <- sample(idx_bg)
+
+        x_bg <- x_bg[idx_bg, , drop = FALSE]
+        bg_id_exp <- tr_ids[idx_bg]
+
+        #prop.table(table(tr_k$event))
+        #prop.table(table(tr_k$event[idx_bg]))
+      }
+
+      set.seed(seed + 20000L + fold * 100L + cause * 10L + mii)
+      event_te <- te_k$event
+
+      idx_exp <- unlist(lapply(split(seq_along(event_te), event_te), function(idx) {
+        n_take <- round(length(idx) / length(event_te) * n_explain)
         sample(idx, min(n_take, length(idx)))
       }))
-      
-      idx_bg <- sample(idx_bg)
-      
-      x_bg <- x_bg[idx_bg, , drop = FALSE]
-      bg_id_exp <- tr_ids[idx_bg]
-      
-      #prop.table(table(tr_k$event))
-      #prop.table(table(tr_k$event[idx_bg]))
+
+      idx_exp <- sample(idx_exp)
+      x_exp <- x_tst[idx_exp, , drop = FALSE]
+      te_id_exp <- te_ids[idx_exp]
+
+      #prop.table(table(te_k$event))
+      #prop.table(table(te_k$event[idx_exp]))
     }
-  
-    #idx_cause <- which(event_te == cause)
 
-    #x_exp <- x_tst[idx_cause, , drop = FALSE]
-    #te_id_exp <- te_ids[idx_cause]
-    
-    
-    set.seed(seed + 20000L + fold * 100L + cause * 10L + mii)
-    event_te <- te_k$event
-    
-    idx_exp <- unlist(lapply(split(seq_along(event_te), event_te), function(idx) {
-      n_take <- round(length(idx) / length(event_te) * n_explain)
-      sample(idx, min(n_take, length(idx)))
-    }))
-    
-    #idx_exp <- sample(seq_len(nrow(x_exp)), n_explain)
-    #x_exp <- x_exp[idx_exp, , drop = FALSE]
-    #te_id_exp <- te_ids[idx_exp]
-    
-    idx_exp <- sample(idx_exp)
-    x_exp <- x_tst[idx_exp, , drop = FALSE]
-    te_id_exp <- te_ids[idx_exp]
-    
-    #prop.table(table(te_k$event))
-    #prop.table(table(te_k$event[idx_exp]))
-    
-    #browser()
+    cat(
+      "Model =", model_key,
+      "| fold =", fold,
+      "| imp =", mii,
+      "| background =", nrow(x_bg),
+      "| explained =", nrow(x_exp),
+      "| times =", length(times),
+      "| nsamples =", nsamples,
+      "\n"
+    )
 
-    ids_dir <- file.path(store_dir, "cifshap_ids")
-    dir.create(ids_dir, recursive = TRUE, showWarnings = FALSE)
-    
-    # save for python and reproducibility
-    write.csv(
-      data.frame(row_id = bg_id_exp),
-      file = file.path(ids_dir, sprintf("background_ids_fold_%s_imp_%s_cause_%s.csv", fold, mii, cause)),
-      row.names = FALSE
-    )
-    
-    write.csv(
-      data.frame(row_id = te_id_exp),
-      file = file.path(ids_dir, sprintf("explain_ids_fold_%s_imp_%s_cause_%s.csv", fold, mii, cause)),
-      row.names = FALSE
-    )
-    
+    if (save_ids && is.null(ids_from_model)) {
+      write.csv(
+        data.frame(row_id = bg_id_exp),
+        file = file.path(
+          ids_dir,
+          sprintf("background_ids_fold_%s_imp_%s_cause_%s.csv", fold, mii, cause)
+        ),
+        row.names = FALSE
+      )
+
+      write.csv(
+        data.frame(row_id = te_id_exp),
+        file = file.path(
+          ids_dir,
+          sprintf("explain_ids_fold_%s_imp_%s_cause_%s.csv", fold, mii, cause)
+        ),
+        row.names = FALSE
+      )
+    }
+
     shap_list[[mii]] <- mdl$extract_cifshap_t(
       fit_obj = fit_list[[mii]],
       x_background = x_bg,
@@ -803,20 +1286,21 @@ run_cifshap <- function(
       times = times,
       cause_of_interest = cause,
       nsamples = nsamples,
-      seed = seed + 30000L + fold * 100L + cause * 10L + mii
+      seed = seed + 30000L + fold * 100L + cause * 10L + mii,
+      ...
     )
-    
+
     shap_list[[mii]]$row_ids <- te_id_exp
     shap_list[[mii]]$background_ids <- bg_id_exp
     shap_list[[mii]]$imputation <- mii
   }
-  
+
   saveRDS(
     shap_list,
     file = file.path(store_dir, sprintf("best_shap_cause_%s.rds", cause)),
     compress = "xz"
   )
-  
+
   invisible(shap_list)
 }
 
