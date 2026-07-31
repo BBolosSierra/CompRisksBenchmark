@@ -15,6 +15,7 @@ library(data.table)
 library(ggplot2)
 library(pseudo)
 library(arrow)
+library(mice)
 ```
 
 ```{r}
@@ -48,6 +49,20 @@ hist(pbc$time, breaks=100)
 ```
 
 ```{r}
+pbc2 <- pbc[pbc$status %in% c(0,1,2), ]
+pbc2$status <- factor(pbc$status,
+                     levels = c(0,1,2),
+                     labels = c("Censored", "Cause 1", "Cause 2"))
+
+ggplot(pbc2, aes(x = time)) +
+  geom_histogram(bins = 100) +
+  facet_wrap(~ status) +
+  labs(x = "Time (months)", y = "Count")
+
+
+```
+
+```{r}
 tmax = max(pbc$time)
 tmin = min(pbc$time)
 # generate sequence
@@ -65,7 +80,7 @@ times
 status at endpoint, 0/1/2 for censored, transplant, dead
 
 ```{r}
-table(pbc$status) * 100 / nrow(pbc)
+table(pbc$status, useNA = "ifany") * 100 / nrow(pbc)
 ```
 
 
@@ -104,6 +119,15 @@ create_nested_splits(
 pbc
 ```
 
+```{r}
+corrplot::corrplot(cor(pbc[sapply(pbc, is.numeric)], use = "pairwise.complete.obs"), method = "color", tl.cex = 0.8)
+```
+
+```{r}
+length(colnames(pbc[!names(pbc) %in% c("id", "time", "status")])) - length(c("ascites", "stage", "hepato", "spiders"))
+
+
+```
 
 
 ```{r}
@@ -116,7 +140,7 @@ cache_dir <- build_imputation_cache(
   m = 3, 
   #maxit = 10,
   maxit = 20,
-  drop_cols_after_impute = c("stage", "ascites", "hepato", "spiders", "tr"),
+  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders"),
   overwrite = TRUE
 )
 
@@ -139,10 +163,10 @@ cache_dir <- build_imputation_cache(
   out_dir = "../BenchResults/PBC_o3_i2",
   impute_method = "median_mode",
   seed = 123,
-  #m = 3, 
+  #m = 3,
   #maxit = 10,
   #maxit = 20,
-  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders", "tr"),
+  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders"),
   overwrite = TRUE
 )
 
@@ -165,20 +189,21 @@ mdl$info()
 ```
 
 ```{r}
-nested_cv_from_bench(
-  out_dir   = "../BenchResults/PBC_o3_i2_imputed_median_mode",
-  model_key = "csCPH",
-  grid      = NULL,
-  seed      = 123, 
-  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders", "tr")
-)
+# nested_cv_from_bench(
+#   out_dir   = "../BenchResults/PBC_o3_i2_imputed_median_mode",
+#   model_key = "csCPH",
+#   grid      = NULL,
+#   seed      = 123, 
+#   drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders")
+# )
 
 nested_cv_from_bench(
   out_dir   = "../BenchResults/PBC_o3_i2_imputed_mice",
   model_key = "csCPH",
   grid      = NULL,
   seed      = 123, 
-  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders", "tr")
+  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders"),
+  product.limit = FALSE
 )
 ```
 
@@ -191,19 +216,19 @@ mdl$info()
 ```
 
 ```{r}
-nested_cv_from_bench(
-  out_dir   = "../BenchResults/PBC_o3_i2_imputed_median_mode",
-  model_key = "FGR",
-  grid      = NULL,
-  seed      = 123,
-  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders", "tr")
-)
+# nested_cv_from_bench(
+#   out_dir   = "../BenchResults/PBC_o3_i2_imputed_median_mode",
+#   model_key = "FGR",
+#   grid      = NULL,
+#   seed      = 123,
+#   drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders")
+# )
 nested_cv_from_bench(
   out_dir   = "../BenchResults/PBC_o3_i2_imputed_mice",
   model_key = "FGR",
   grid      = NULL,
   seed      = 123,
-  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders", "tr")
+  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders")
 )
 ```
 
@@ -223,21 +248,21 @@ grid_list <- list(
   penalty = "RIDGE"
 )
 
-nested_cv_from_bench(
-  out_dir   = "../BenchResults/PBC_o3_i2_imputed_median_mode",
-  model_key = "FGRP",
-  grid      = grid_list,
-  seed      = 123,
-  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders", "tr")
-
-)
+# nested_cv_from_bench(
+#   out_dir   = "../BenchResults/PBC_o3_i2_imputed_median_mode",
+#   model_key = "FGRP",
+#   grid      = grid_list,
+#   seed      = 123,
+#   drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders")
+# 
+# )
 
 nested_cv_from_bench(
   out_dir   = "../BenchResults/PBC_o3_i2_imputed_mice",
   model_key = "FGRP",
   grid      = grid_list,
   seed      = 123,
-  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders", "tr")
+  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders")
 
 )
 ```
@@ -258,40 +283,54 @@ grid_list <- list(
 )
 ```
 
-
-#### impute with median mode
+### Using our own MICE and median
 
 ```{r}
 nested_cv_from_bench(
   out_dir   = "../BenchResults/PBC_o3_i2_imputed_median_mode",
   model_key = "RSF",
   grid      = grid_list,
-  seed      = 123, 
-  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders", "tr")
+  seed      = 123,
+  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders")
 )
-```
 
-#### impute with mice
-
-```{r}
 nested_cv_from_bench(
   out_dir   = "../BenchResults/PBC_o3_i2_imputed_mice",
   model_key = "RSF",
   grid      = grid_list,
   seed      = 123, 
-  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders", "tr")
+  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders")
 )
 ```
 
-#### not imputed:
+#### Na.impute:
+
 ```{r}
 nested_cv_from_bench(
   out_dir   = "../BenchResults/PBC_o3_i2",
   model_key = "RSF",
   grid      = grid_list,
   seed      = 123, 
-  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders", "tr")
+  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders"), 
 )
+```
+
+#### Omiting
+
+```{r}
+nested_cv_from_bench(
+  out_dir   = "../BenchResults/PBC_o3_i2",
+  model_key = "RSF",
+  grid      = grid_list,
+  seed      = 123, 
+  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders"), 
+  na.action = "na.omit"
+)
+```
+
+
+```{r}
+cif <- as.data.frame(arrow::read_parquet("../BenchResults/PBC_o3_i2/RSF_na.omit/outer_1/cif_cause_of_interest_1.parquet"))
 ```
 
 ```{r}
@@ -305,9 +344,8 @@ seed = 54
 
 results <- get_results(data_root = data_root, 
                         dataset = dataset, 
-                        dataset_prior_imputation = dataset,
                         python_models = list(), 
-                        r_models = list("RSF"), 
+                        r_models = list("RSF_na.impute"), 
                         outer_folds = outer_folds, 
                         horizon =  horizon,
                         seed = seed,
@@ -315,14 +353,15 @@ results <- get_results(data_root = data_root,
                         sample_curves = TRUE)
 
 
-
+model_colors <- c("RSF_na.impute" = "blue", "RSF_na.omit" = "red")
 plotUtility <- ClinicalUtility(
   data      = results$all_test_folds,
   outcome   = "event",
   ttoutcome = "time",
   predictors = results$predictor_cols,
   timepoint = horizon,
-  cmprsk    = TRUE
+  cmprsk    = TRUE, 
+  model_colors = model_colors
 )
 
 print(plotUtility)
@@ -423,6 +462,61 @@ agg3 <- aggregate_out_of_sample(tab3, metrics = c("bs","ibs","auc","cidx_pec","c
 
 
 ```{r}
+extract_small <- function(res, suffix) {
+  pred_old <- res[["predictor_cols"]]
+  pred_new <- paste0(pred_old, "_", suffix)
+
+  df <- res[["all_test_folds"]]
+  df$row_id <- seq_len(nrow(df))
+
+  df <- df[, c("row_id", "time", "event", pred_old), drop = FALSE]
+  names(df)[match(pred_old, names(df))] <- pred_new
+
+  list(data = df, predictors = pred_new)
+}
+
+r1 <- extract_small(results,  "RSF.Int.Imp")
+r2 <- extract_small(results2, "RSF.median.mode")
+r3 <- extract_small(results3, "RSF.MICE")
+
+all_test_folds <- r1$data |>
+  dplyr::left_join(r2$data[, c("row_id", r2$predictors), drop = FALSE], by = "row_id") |>
+  dplyr::left_join(r3$data[, c("row_id", r3$predictors), drop = FALSE], by = "row_id") |>
+  dplyr::select(-row_id)
+
+all_predictor_cols <- c(r1$predictors, r2$predictors, r3$predictors)
+
+model_labels <- stats::setNames(
+  c("RSF internal imputation", "RSF median/mode", "RSF MICE"),
+  all_predictor_cols
+)
+
+model_colors = c(
+  "RSF.Int.Imp" = "#1B9E77",
+  "RSF.median.mode" = "#D95F02",
+  "RSF.MICE" = "#7570B3")
+
+names(model_colors) <- all_predictor_cols
+
+plotUtility <- ClinicalUtility(
+  data       = all_test_folds,
+  outcome    = "event",
+  ttoutcome  = "time",
+  predictors = all_predictor_cols,
+  timepoint  = horizon,
+  cmprsk     = TRUE,
+  model_labels = model_labels,
+  model_colors = model_colors
+)
+```
+
+
+```{r}
+plotUtility
+```
+
+
+```{r}
 
 agg_to_df <- function(agg_obj, model_name) {
   a <- agg_obj[["bs"]]  
@@ -438,10 +532,12 @@ agg_to_df <- function(agg_obj, model_name) {
 }
 
 all_long <- rbind(
-  agg_to_df(agg,  "RSF No Imp."),
+  agg_to_df(agg,  "RSF Internal Imp."),
   agg_to_df(agg2, "RSF median/mode"),
   agg_to_df(agg3, "RSF Mice")
 )
+
+
 
 df <- all_long[all_long$cause == 1, ]
 df$model <- factor(df$model, levels = unique(df$model))
@@ -452,7 +548,7 @@ if (length(unique(df$time)) == 1) {
     geom_errorbar(aes(ymin = lwr, ymax = upr), width = .15, linewidth = 1) +
     #facet_wrap(~cause) +
     labs(x = "Model", y = "BS", color = "Model") +
-    theme_minimal() +
+    theme_minimal(base_size = 12) +
     theme(legend.position = "top")
 } else {
   ggplot(df[df$time %in% times, ], aes(time, median, color = model, fill = model, group = model)) +
@@ -460,11 +556,86 @@ if (length(unique(df$time)) == 1) {
     geom_line(linewidth = 1) +
     #facet_wrap(~cause) +
     labs(x = "Time", y = "BS", color = "Model", fill = "Model") +
-    theme_minimal() +
+    theme_minimal(base_size = 12) +
+    theme(legend.position = "top")
+}
+```
+
+```{r}
+all_long[all_long$cause == 1 & all_long$time == times[5],]
+```
+```{r}
+
+model_colors = c(
+  "RSF Int.Imp"    = "#1B9E77",
+  "RSF median/mode" = "#D95F02",
+  "RSF Mice"        = "#7570B3"
+)
+
+agg_to_df <- function(agg_obj, model_name) {
+  a <- agg_obj[["ICI"]]  
+
+  data.frame(
+    model = model_name,
+    cause = a$cause,
+    time  = a$time,
+    as.data.frame(a$x),
+    row.names = NULL,
+    check.names = TRUE
+  )
+}
+
+all_long <- rbind(
+  agg_to_df(agg,  "RSF Int.Imp"),
+  agg_to_df(agg2, "RSF median/mode"),
+  agg_to_df(agg3, "RSF Mice")
+)
+
+df <- all_long[all_long$cause == 1, ]
+df$model <- factor(df$model, levels = names(model_colors))
+
+if (length(unique(df$time)) == 1) {
+
+  ggplot(df, aes(model, median, color = model)) +
+    geom_point(size = 3) +
+    geom_errorbar(aes(ymin = lwr, ymax = upr),
+                  width = .15,
+                  linewidth = 1) +
+    scale_color_manual(values = model_colors) +
+    labs(x = "Model", y = "ICI", color = "Model") +
+    theme_minimal(base_size = 12) +
+    theme(legend.position = "top")
+
+} else {
+
+  ggplot(
+    df[df$time %in% times, ],
+    aes(time, median, color = model, fill = model, group = model)
+  ) +
+    geom_ribbon(aes(ymin = lwr, ymax = upr),
+                alpha = .15,
+                color = NA) +
+    geom_line(linewidth = 1) +
+    scale_color_manual(values = model_colors) +
+    scale_fill_manual(values = model_colors) +
+    labs(x = "Time", y = "ICI", color = "Model", fill = "Model") +
+    theme_minimal(base_size = 12) +
     theme(legend.position = "top")
 }
 ```
 ```{r}
+all_long[all_long$cause == 1 & all_long$time == times[5],]
+```
+
+
+```{r}
+
+model_colors = c(
+  "RSF Int.Imp"    = "#1B9E77",
+  "RSF median/mode" = "#D95F02",
+  "RSF Mice"        = "#7570B3"
+)
+
 agg_to_df <- function(agg_obj, model_name) {
   a <- agg_obj[["auc"]]  
 
@@ -479,31 +650,44 @@ agg_to_df <- function(agg_obj, model_name) {
 }
 
 all_long <- rbind(
-  agg_to_df(agg,  "RSF No Imp."),
+  agg_to_df(agg,  "RSF Int.Imp"),
   agg_to_df(agg2, "RSF median/mode"),
   agg_to_df(agg3, "RSF Mice")
 )
 
 df <- all_long[all_long$cause == 1, ]
-df$model <- factor(df$model, levels = unique(df$model))
+df$model <- factor(df$model, levels = names(model_colors))
 
 if (length(unique(df$time)) == 1) {
+
   ggplot(df, aes(model, median, color = model)) +
     geom_point(size = 3) +
-    geom_errorbar(aes(ymin = lwr, ymax = upr), width = .15, linewidth = 1) +
-    #facet_wrap(~cause) +
+    geom_errorbar(aes(ymin = lwr, ymax = upr),
+                  width = .15,
+                  linewidth = 1) +
+    scale_color_manual(values = model_colors) +
     labs(x = "Model", y = "AUC", color = "Model") +
-    theme_minimal() +
+    theme_minimal(base_size = 12) +
     theme(legend.position = "top")
+
 } else {
-  ggplot(df[df$time %in% times, ], aes(time, median, color = model, fill = model, group = model)) +
-    geom_ribbon(aes(ymin = lwr, ymax = upr), alpha = .15, color = NA) +
+
+  ggplot(
+    df[df$time %in% times, ],
+    aes(time, median, color = model, fill = model, group = model)
+  ) +
+    geom_ribbon(aes(ymin = lwr, ymax = upr),
+                alpha = .15,
+                color = NA) +
     geom_line(linewidth = 1) +
-    #facet_wrap(~cause) +
+    scale_color_manual(values = model_colors) +
+    scale_fill_manual(values = model_colors) +
     labs(x = "Time", y = "AUC", color = "Model", fill = "Model") +
-    theme_minimal() +
+    theme_minimal(base_size = 12) +
     theme(legend.position = "top")
 }
+
+all_long[all_long$cause == 1 & all_long$time == times[5],]
 ```
 
 
@@ -531,10 +715,10 @@ to_oe_df <- function(oes, method) {
 }
 
 oe_df <- rbind(
-  to_oe_df(results$oes,  "RSF No Imp."),
+  to_oe_df(results$oes,  "RSF Int.Imp"),
   to_oe_df(results2$oes, "RSF median/mode"),
   to_oe_df(results3$oes, "RSF Mice")
-)
+) 
 
 df <- subset(oe_df, cause == 1)
 
@@ -543,16 +727,55 @@ ggplot(df, aes(x = reorder(method, OE), y = OE)) +
   geom_errorbar(aes(ymin = lower, ymax = upper), width = 0.15, linewidth = 0.5) +
   geom_point(size = 2) +
   coord_flip() +
-  theme_minimal(base_size = 11) +
+  theme_minimal(base_size = 13) +
   labs(x = NULL, y = "O/E (95% CI)")
 
 
 ```
 
+```{r}
+horizon = 61.34793
 
 
+out_corr <- plot_models_corr(
+  data_root = "../BenchResults",
+  dataset   = "PBC_o3_i2_imputed_mice",
+  dataset_prior_imputation = "PBC_o3_i2",
+  r_models    = c("csCPH", "FGR","FGRP", "RSF"),
+  python_models = c("DeSurv", "DeepHit"),
+  outer_folds = 3,
+  t_plot    = horizon,
+  source = "CIF",
+  cause_of_interest = 1,
+  file_out = "../BenchResults/PBC_o3_i2_imputed_mice",
+  width = 8,
+  height = 4.5
+)
 
-#####
+out_corr$pred_all
+out_corr$plot
+
+out_corr <- plot_models_corr(
+  data_root = "../BenchResults",
+  dataset   = "PBC_o3_i2_imputed_mice",
+  dataset_prior_imputation = "PBC_o3_i2",
+  r_models    = c("csCPH", "FGR","FGRP", "RSF"),
+  python_models = c("DeSurv", "DeepHit"),
+  outer_folds = 3,
+  t_plot    = horizon,
+  source = "RMLT",
+  cause_of_interest = 1,
+  file_out = "../BenchResults/PBC_o3_i2_imputed_mice",
+  width = 8,
+  height = 4.5
+)
+
+out_corr$pred_all
+out_corr$plot
+```
+
+
+##### All models
 
 ```{r}
 
@@ -600,6 +823,43 @@ agg <- aggregate_out_of_sample(tab, metrics = c("bs","ibs","auc","ICI","E50","E9
 plot_out_of_sample(agg, metrics = c("bs", "ibs", "auc", "ICI", "E50", "E90", "Emax", "RSB"),
                    cause = 1, plot_tau = TRUE)
 ```
+
+```{r}
+print(results$oes)
+
+oes <- results$oes  
+
+oe_df <- do.call(rbind, lapply(names(oes), function(nm) {
+  x <- oes[[nm]]
+
+  data.frame(
+    key   = nm,
+    cause = as.integer(sub(".*cause([0-9]+).*", "\\1", nm)),
+    time  = as.numeric(sub(".*_t([0-9.]+)$", "\\1", nm)),
+    model = sub("^cif_cause[0-9]+_(.*)_t[0-9.]+$", "\\1", nm),
+    OE    = as.numeric(x["OE"]),
+    lower = as.numeric(x["lower"]),
+    upper = as.numeric(x["upper"]),
+    row.names = NULL
+  )
+}))
+
+# example: cause 1 at t=60.1
+df <- subset(oe_df, cause == 1 & abs(time - 61.3) < 1e-8)
+
+ggplot(df, aes(x = reorder(model, OE), y = OE)) +
+  geom_hline(yintercept = 1, linetype = 2, color = "grey50") +
+  geom_errorbar(aes(ymin = lower, ymax = upper), width = 0.15, linewidth = 0.5) +
+  geom_point(size = 2) +
+  coord_flip() +
+  theme_minimal(base_size = 14) +
+  labs(x = NULL, y = "O/E (95% CI)")
+
+
+```
+
+
+
 ```{r}
 a <- agg[["bs"]]
 a_long <- cbind(
@@ -607,7 +867,8 @@ a_long <- cbind(
   as.data.frame(a$x)
 )
 
-a_long[(a_long["time"] == 61.34793 & a_long["cause"] == 1),]
+a_long[(a_long["time"] == times[5] & a_long["cause"] == 1),]
+
 ```
 
 
@@ -618,12 +879,12 @@ b_long <- cbind(
   as.data.frame(b$x)
 )
 
+b_long <- b_long[(b_long["time"] == tail(times, 1) & b_long["cause"] == 1),]
+
 b_long[(b_long["time"] == tail(times, 1) & b_long["cause"] == 1),]
 
 ```
-```{r}
-times
-```
+
 ```{r}
 tab <- summarize_out_of_sample(results$res_rmlt, num_causes = 2, times = max(times))
 
@@ -642,34 +903,10 @@ a_long <- cbind(
 )
 
 a_long[a_long["cause"] == 1,]
+
+a_long <- a_long[a_long["cause"] == 1,]
 ```
 
-```{r}
-library(jsonlite)
-
-data_root <- "../BenchResults"
-dataset   <- "PBC"
-model     <- "DeepHit"
-
-for (i in seq_len(outer_folds)) {
-  
-  fold = paste0("outer_", i)
-  dir_1 <- file.path(data_root, dataset, model, fold)
-  
-  f <- file.path(dir_1, "selection.json")
-  txt <- readLines(f, warn = FALSE)
-  txt <- gsub("\\bNaN\\b", "null", txt)
-  j <- fromJSON(paste(txt, collapse = "\n"))
-  
-  cat("Best config in outer: ", i, "\n")
-  print(j$best_cfg)
-
-}
-
-```
-
-
-### save tables
 
 ```{r}
 out_dir <- file.path(data_root, dataset, "AggregateMetrics")
@@ -683,6 +920,118 @@ write_parquet(b_long, out_path)
 out_path <- file.path(out_dir, "agg_cidx_pec.parquet")
 write_parquet(a_long, out_path)
 ```
+
+
+```{r}
+horizon <- times[5]
+out_corr <- plot_models_corr(
+  data_root = "../BenchResults",
+  dataset   = "PBC_o3_i2_imputed_mice",
+  dataset_prior_imputation = "PBC_o3_i2",
+  r_models    = c("csCPH", "FGR","FGRP", "RSF"),
+  python_models = c("DeSurv", "DeepHit"),
+  outer_folds = 3,
+  t_plot    = horizon,
+  cause_of_interest = 1,
+  file_out = "../BenchResults/PBC_o3_i2_imputed_mice",
+  width = 12,
+  height = 12
+)
+
+out_corr$pred_all
+out_corr$plot
+
+```
+
+
+
+
+
+### interpr.
+
+```{r}
+times_red = times[seq(1, length(times), by = 2)]
+nested_posthoc_interpretability(
+  out_dir = "../BenchResults/PBC_o3_i2_imputed_mice",
+  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders"),
+  model_key = "csCPH",
+  do_importance = TRUE,
+  do_coefficients = TRUE,
+  do_cifshap_t = TRUE,
+  cause = 1,
+  cifshap_times = times_red,
+  cifshap_bg_size = 63,
+  cifshap_n_explain = 25,
+  cifshap_nsamples = 100,
+  seed = 123
+)
+
+nested_posthoc_interpretability(
+  out_dir = "../BenchResults/PBC_o3_i2_imputed_mice",
+  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders"),
+  model_key = "FGRP",
+  do_importance = TRUE,
+  do_coefficients = TRUE,
+  do_cifshap_t = TRUE,
+  cause = 1,
+  cifshap_times = times_red,
+  cifshap_bg_size = 63,
+  cifshap_n_explain = 25,
+  cifshap_nsamples = 100,
+  seed = 123
+)
+
+
+nested_posthoc_interpretability(
+  out_dir = "../BenchResults/PBC_o3_i2_imputed_mice",
+  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders"),
+  model_key = "FGR",
+  do_importance = TRUE,
+  do_coefficients = TRUE,
+  do_cifshap_t = TRUE,
+  cause = 1,
+  cifshap_times = times_red,
+  cifshap_bg_size = 63,
+  cifshap_n_explain = 25,
+  cifshap_nsamples = 100,
+  seed = 123
+)
+```
+
+
+```{r}
+nested_posthoc_interpretability(
+  out_dir = "../BenchResults/PBC_o3_i2_imputed_mice",
+  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders"),
+  model_key = "FGR",
+  do_importance = TRUE,
+  do_coefficients = TRUE,
+  do_cifshap_t = FALSE,
+  cause = 1,
+  cifshap_times = times,
+  cifshap_bg_size = 50,
+  cifshap_n_explain = 25,
+  cifshap_nsamples = 100,
+  seed = 123
+)
+nested_posthoc_interpretability(
+  out_dir = "../BenchResults/PBC_o3_i2_imputed_mice",
+  drop_cols_after_impute = c("ascites", "stage", "hepato", "spiders"),
+  model_key = "FGRP",
+  do_importance = TRUE,
+  do_coefficients = TRUE,
+  do_cifshap_t = FALSE,
+  cause = 1,
+  cifshap_times = times,
+  cifshap_bg_size = 50,
+  cifshap_n_explain = 25,
+  cifshap_nsamples = 100,
+  seed = 123
+)
+```
+
+
+
 
 
 
