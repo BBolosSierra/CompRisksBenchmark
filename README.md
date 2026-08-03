@@ -8,12 +8,12 @@ The benchmark was designed to support fair and reproducible comparisons through 
 
 ```text
 .
-├── BenchResults/    Benchmark outputs, predictions, metrics, and figures
-├── Datasets/        Input datasets and nested cross-validation partitions
-├── R/               R models, metrics, utilities, and benchmarking functions
-├── Scripts/         Dataset-specific analyses and reproducible workflows
+├── BenchResults/    Benchmark outputs, predictions, metrics, and figures (generated when running scripts)
+├── Datasets/        Input datasets
+├── R/               R models, metrics, utilities, benchmarking functions, and CifSHAP$(t)$ implementation
+├── Scripts/         Dataset-specific analyses in Rmarkdown
 ├── docker/          Dockerfiles for the R and Python environments
-├── python/          Python models and CifSHAP$(t)$ implementation
+├── python/          Python models, metrics, Jupyter Notebooks and CifSHAP$(t)$ implementation
 ├── .dockerignore
 ├── .gitignore
 └── README.md
@@ -29,12 +29,10 @@ The benchmark includes the following steps:
 4. Model fitting and out-of-sample prediction in the outer folds.
 5. Evaluation of calibration, discrimination, overall prediction error, and clinical utility.
 6. Comparison of individual-level predictions across models.
-7. Assessment of computational runtime.
-8. Global feature ranking using permutation importance.
-9. Time-dependent, cause-specific feature attribution using CifSHAP$(t)$.
-10. Aggregation of results across outer folds and generation of figures and tables.
+7. Global feature ranking using permutation importance.
+8. Time-dependent, cause-specific feature attribution using CifSHAP$(t)$.
 
-All inner and outer cross-validation splits were generated once in R and saved as Parquet and JSON files. Both the R and Python implementations use these predefined partitions, ensuring that every model is trained, tuned, and evaluated on identical observations.
+All inner and outer cross-validation splits were generated once in R and saved as Parquet and JSON files (although it can be generated in python). Both the R and Python implementations use these predefined partitions, ensuring that every model is trained, tuned, and evaluated on identical observations.
 
 ## Models
 
@@ -42,6 +40,8 @@ The benchmark includes models implemented in R and Python:
 
 - R: csCPH, FGR, FGRP, and RSF
 - Python: DeSurv and DeepHit
+
+Additional models can be integrated into the benchmark by implementing the required functions for model fitting and prediction.
 
 ## Model interpretation
 
